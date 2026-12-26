@@ -35,16 +35,16 @@ SHA256-tree-verified before its row was recorded
 
 | Cell | Archive bytes | Ratio | Compress | Integrity |
 |---|---|---|---|---|
-| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 802.6 MiB/s | PASS |
-| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 520.5 MiB/s | PASS |
-| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 57.4 MiB/s | PASS |
-| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 57.6 MiB/s | PASS |
-| LC zipx Ultra (zstd method 93) | 42,804,167 | 26.68% | 26.9 MiB/s | PASS |
-| LC lcp Ultra (native) | 40,531,962 | 25.27% | 3.7 MiB/s | PASS |
-| 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 121.6 MiB/s | PASS |
-| 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.5 MiB/s | PASS |
+| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 827.7 MiB/s | PASS |
+| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 531.3 MiB/s | PASS |
+| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 100.5 MiB/s | PASS |
+| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 101.5 MiB/s | PASS |
+| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 27.3 MiB/s | PASS |
+| LC lcp Ultra (native) | 40,531,962 | 25.27% | 3.5 MiB/s | PASS |
+| 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 121.1 MiB/s | PASS |
+| 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.7 MiB/s | PASS |
 | 7-Zip 7z -mx=9 (reference) | 38,011,892 | 23.69% | 9.7 MiB/s | PASS |
-| WinRAR rar -m5 (reference) | 42,852,996 | 26.71% | 49.0 MiB/s | PASS |
+| WinRAR rar -m5 (reference) | 42,852,996 | 26.71% | 52.6 MiB/s | PASS |
 
 Correction (2026-12-26): earlier WinRAR "zip" rows in this table
 were RAR5 artifacts — `Rar.exe` on this build silently writes RAR
@@ -54,10 +54,16 @@ GUI-only/Deflate-32 KiB per its docs, so the script now reports
 WinRAR only as the RAR-format reference. Our ZIP-format peers are
 7-Zip (deflate) and our own method-93 zipx.
 
-Reading: LC zip Maximum matches 7-Zip `-mx=9` ratio at ~4x the
+Reading: LC zip Maximum matches 7-Zip `-mx=9` ratio at ~7x the
 speed; method-93 zipx matches WinRAR's RAR5 ratio inside a ZIP
 container; native `.lcp` Ultra ratio is good but its speed is the
 worst in the table (retune pending, see below).
+
+Round-2 re-measure (same day, after libdeflate 1.24→1.27, hardware
+CRC32, zipx L19/windowLog≤23): zip Maximum/Ultra 57→~100 MiB/s at
+identical ratio (+76%); Fast/Default within noise (+3%/+2%);
+zipx unchanged (26.68%, ~27 MiB/s — L19 vs L22 is a wash at these
+entry sizes). Native lcp untouched this round.
 
 ### Corpus matrix — `scripts\test_corpus_matrix.ps1`
 
@@ -95,12 +101,11 @@ after every hop.
 ## Applied but NOT yet measured (do not quote as gains)
 
 As of 2026-12-26 the tree contains, pending a fresh bench run:
-libdeflate 1.24 → 1.27, libdeflate CRC32 on ZIP/7z paths
-(`-D__EVEX512__=1` GCC-16 fix), zipx tuning (zstd L19 +
-windowLog≤23 for spooled entries). Expected gains are recorded in
-the research reports at the time; they become claims only after
-`bench_zip.ps1` re-runs green and this table is updated with its
-output.
+main-window toolbar polish (compact 32px buttons, system-accent
+colors; visual only, verified by screenshot 2026-12-26). Everything
+in the tables above is measured; expected gains from research
+reports become claims only after `bench_zip.ps1` re-runs green and
+this table is updated with its output.
 
 ## Known gaps / next optimization targets
 

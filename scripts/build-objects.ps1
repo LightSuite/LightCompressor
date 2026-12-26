@@ -79,6 +79,11 @@ foreach ($s in @("deflate_compress.c", "utils.c")) {
     Add-Job (Join-Path $objDir ("dl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
         (Join-Path $root "third_party\libdeflate\lib\$s") $dlflags $false ""
 }
+# CRC32 (PCLMULQDQ/VPCLMULQDQ): GCC 16 removed the evex512 target attribute
+# libdeflate 1.24 emits for GCC>=14; defining __EVEX512__ makes both macros
+# empty, which is exactly the GCC>=16 semantics. Verified compiling locally.
+Add-Job (Join-Path $objDir "dl_crc32.o") `
+    (Join-Path $root "third_party\libdeflate\lib\crc32.c") ($dlflags + @("-D__EVEX512__=1")) $false ""
 foreach ($s in @("x86\cpu_features.c")) {
     Add-Job (Join-Path $objDir ("dl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
         (Join-Path $root "third_party\libdeflate\lib\$s") $dlflags $false ""

@@ -1492,7 +1492,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
             delete pp;
             return fail(L"Corrupt ZIP data (PPMd init).");
         }
-        uLong crc = crc32(0L, Z_NULL, 0);
+        uLong crc = libdeflate_crc32(0L, Z_NULL, 0);
         std::uint64_t produced = 0;
         unsigned char outbuf[65536];
         size_t out_pos = 0;
@@ -1509,7 +1509,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
             outbuf[out_pos++] = static_cast<unsigned char>(sym);
             ++produced;
             if (out_pos == sizeof(outbuf)) {
-                crc = crc32(crc, outbuf, static_cast<uInt>(out_pos));
+                crc = libdeflate_crc32(crc, outbuf, static_cast<uInt>(out_pos));
                 if (out && !write_all(out, outbuf, out_pos)) {
                     ok = false;
                     msg = L"Write failed: " + out_path;
@@ -1532,7 +1532,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
             }
         }
         if (ok && out_pos > 0) {
-            crc = crc32(crc, outbuf, static_cast<uInt>(out_pos));
+            crc = libdeflate_crc32(crc, outbuf, static_cast<uInt>(out_pos));
             if (out && !write_all(out, outbuf, out_pos)) {
                 ok = false;
                 msg = L"Write failed: " + out_path;
@@ -1551,7 +1551,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
     }
     std::uint64_t remaining_comp = e.comp_size;
     std::uint64_t produced = 0;
-    uLong crc = crc32(0L, Z_NULL, 0);
+    uLong crc = libdeflate_crc32(0L, Z_NULL, 0);
     unsigned char inbuf[65536];
     unsigned char outbuf[65536];
     z_stream zs{};
@@ -1594,7 +1594,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
         if (got == 0) { ok = false; msg = L"Truncated ZIP archive."; break; }
         remaining_comp -= got;
         if (e.method == 0) {
-            crc = crc32(crc, inbuf, static_cast<uInt>(got));
+            crc = libdeflate_crc32(crc, inbuf, static_cast<uInt>(got));
             produced += got;
             if (out && !write_all(out, inbuf, got)) {
                 ok = false; msg = L"Write failed: " + out_path; break;
@@ -1609,7 +1609,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
                     ok = false; msg = L"Corrupt ZIP data (zstd error)."; break;
                 }
                 if (ob.pos > 0) {
-                    crc = crc32(crc, outbuf, static_cast<uInt>(ob.pos));
+                    crc = libdeflate_crc32(crc, outbuf, static_cast<uInt>(ob.pos));
                     produced += ob.pos;
                     if (out && !write_all(out, outbuf, ob.pos)) {
                         ok = false; msg = L"Write failed: " + out_path; break;
@@ -1634,7 +1634,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
                     ok = false; msg = L"Corrupt ZIP data (LZMA error)."; break;
                 }
                 if (dest_len > 0) {
-                    crc = crc32(crc, outbuf, static_cast<uInt>(dest_len));
+                    crc = libdeflate_crc32(crc, outbuf, static_cast<uInt>(dest_len));
                     produced += dest_len;
                     if (out && !write_all(out, outbuf, dest_len)) {
                         ok = false; msg = L"Write failed: " + out_path; break;
@@ -1656,7 +1656,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
                 int rc = inflate(&zs, Z_NO_FLUSH);
                 size_t have = static_cast<size_t>(zs.total_out - before);
                 if (have > 0) {
-                    crc = crc32(crc, outbuf, static_cast<uInt>(have));
+                    crc = libdeflate_crc32(crc, outbuf, static_cast<uInt>(have));
                     produced += have;
                     if (out && !write_all(out, outbuf, have)) {
                         ok = false; msg = L"Write failed: " + out_path; break;
@@ -1707,7 +1707,7 @@ bool zip_stream_entry(FILE* f, const ZipCentral& e, const std::wstring& out_path
             int rc = inflate(&zs, Z_NO_FLUSH);
             size_t have = static_cast<size_t>(zs.total_out - before);
             if (have > 0) {
-                crc = crc32(crc, outbuf, static_cast<uInt>(have));
+                crc = libdeflate_crc32(crc, outbuf, static_cast<uInt>(have));
                 produced += have;
                 if (out && !write_all(out, outbuf, have)) {
                     ok = false; msg = L"Write failed: " + out_path;
@@ -4029,7 +4029,7 @@ struct SzFolderInStream {
     size_t index = 0;
     FILE* cur = nullptr;
     std::uint64_t cur_left = 0;
-    uLong folder_crc = crc32(0L, Z_NULL, 0);
+    uLong folder_crc = libdeflate_crc32(0L, Z_NULL, 0);
     std::vector<uLong>* file_crcs = nullptr;
     bool io_failed = false;
     std::atomic<std::uint64_t>* done_bytes = nullptr;
@@ -4075,10 +4075,10 @@ struct SzFolderInStream {
                 break;
             }
             self->folder_crc =
-                crc32(self->folder_crc, out + got_total, static_cast<uInt>(got));
+                libdeflate_crc32(self->folder_crc, out + got_total, static_cast<uInt>(got));
             if (self->file_crcs)
                 (*self->file_crcs)[self->index] =
-                    crc32((*self->file_crcs)[self->index], out + got_total,
+                    libdeflate_crc32((*self->file_crcs)[self->index], out + got_total,
                           static_cast<uInt>(got));
             self->cur_left -= got;
             got_total += got;
@@ -4116,7 +4116,7 @@ struct SzFileOutStream {
     ISeqOutStream vt;
     FILE* f = nullptr;
     std::uint64_t written = 0;
-    uLong crc = crc32(0L, Z_NULL, 0);
+    uLong crc = libdeflate_crc32(0L, Z_NULL, 0);
     bool io_failed = false;
     static size_t write(ISeqOutStreamPtr p, const void* buf, size_t size) {
         auto* self = reinterpret_cast<SzFileOutStream*>(
@@ -4127,7 +4127,7 @@ struct SzFileOutStream {
             return w;
         }
         self->written += w;
-        self->crc = crc32(self->crc, static_cast<const Bytef*>(buf),
+        self->crc = libdeflate_crc32(self->crc, static_cast<const Bytef*>(buf),
                           static_cast<uInt>(size));
         return w;
     }
@@ -4163,7 +4163,7 @@ bool sz_write(const std::vector<std::wstring>& inputs,
         witems.push_back(wi);
     }
     // Per-file CRCs accumulate during the streaming folder pass.
-    std::vector<uLong> file_crcs(items.size(), crc32(0L, Z_NULL, 0));
+    std::vector<uLong> file_crcs(items.size(), libdeflate_crc32(0L, Z_NULL, 0));
 
     FILE* out = _wfopen(archive_path.c_str(), L"wb");
     if (!out) {
@@ -4398,7 +4398,7 @@ bool sz_write(const std::vector<std::wstring>& inputs,
     if (!write_all(out, hdr.data(), hdr.size()))
         return abort_with(L"Write failed: " + archive_path);
     std::uint32_t header_crc = static_cast<std::uint32_t>(
-        crc32(crc32(0L, Z_NULL, 0), hdr.data(), static_cast<uInt>(hdr.size())));
+        libdeflate_crc32(libdeflate_crc32(0L, Z_NULL, 0), hdr.data(), static_cast<uInt>(hdr.size())));
     unsigned char start[20];
     std::memset(start, 0, sizeof(start));
     for (int i = 0; i < 8; ++i) {
@@ -4408,7 +4408,7 @@ bool sz_write(const std::vector<std::wstring>& inputs,
     for (int i = 0; i < 4; ++i)
         start[16 + i] = static_cast<unsigned char>(header_crc >> (8 * i));
     std::uint32_t start_crc = static_cast<std::uint32_t>(
-        crc32(crc32(0L, Z_NULL, 0), start, sizeof(start)));
+        libdeflate_crc32(libdeflate_crc32(0L, Z_NULL, 0), start, sizeof(start)));
     for (int i = 0; i < 4; ++i)
         sighead[8 + i] = static_cast<unsigned char>(start_crc >> (8 * i));
     std::memcpy(sighead + 12, start, 20);
@@ -4518,11 +4518,11 @@ bool zip_read_whole_file(const fs::path& path, std::vector<unsigned char>& data,
     if (!in) return false;
     data.clear();
     unsigned char buf[262144];
-    uLong crc = crc32(0L, Z_NULL, 0);
+    uLong crc = libdeflate_crc32(0L, Z_NULL, 0);
     for (;;) {
         size_t got = std::fread(buf, 1, sizeof(buf), in);
         if (got > 0) {
-            crc = crc32(crc, buf, static_cast<uInt>(got));
+            crc = libdeflate_crc32(crc, buf, static_cast<uInt>(got));
             data.insert(data.end(), buf, buf + got);
         }
         if (got < sizeof(buf)) {
@@ -4613,7 +4613,7 @@ bool zip_compress_spool(ZipJob& job, int method, int zstd_level,
         job.failmsg = L"Cannot create temporary file for: " + job.item->arc_name;
         return false;
     }
-    uLong crc = crc32(0L, Z_NULL, 0);
+    uLong crc = libdeflate_crc32(0L, Z_NULL, 0);
     std::uint64_t comp_size = 0;
     bool ok = true;
     unsigned char inbuf[262144];
@@ -4623,7 +4623,8 @@ bool zip_compress_spool(ZipJob& job, int method, int zstd_level,
         bool bad = !cs ||
                    ZSTD_isError(ZSTD_CCtx_setParameter(cs, ZSTD_c_compressionLevel,
                                                        zstd_level)) ||
-                   ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(cs, job.item->size));
+                   ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(cs, job.item->size)) ||
+                   ZSTD_isError(ZSTD_CCtx_setParameter(cs, ZSTD_c_windowLog, 23));
         if (!bad && zstd_workers > 0)
             bad = ZSTD_isError(ZSTD_CCtx_setParameter(
                 cs, ZSTD_c_nbWorkers, static_cast<int>(zstd_workers)));
@@ -4637,7 +4638,7 @@ bool zip_compress_spool(ZipJob& job, int method, int zstd_level,
         for (;;) {
             size_t got = std::fread(inbuf, 1, sizeof(inbuf), in);
             bool last = std::feof(in) != 0;
-            if (got > 0) crc = crc32(crc, inbuf, static_cast<uInt>(got));
+            if (got > 0) crc = libdeflate_crc32(crc, inbuf, static_cast<uInt>(got));
             ZSTD_inBuffer ib{inbuf, got, 0};
             const ZSTD_EndDirective dir = last ? ZSTD_e_end : ZSTD_e_continue;
             size_t rc = 1;
@@ -4667,7 +4668,7 @@ bool zip_compress_spool(ZipJob& job, int method, int zstd_level,
         for (;;) {
             size_t got = std::fread(inbuf, 1, sizeof(inbuf), in);
             bool last = std::feof(in) != 0;
-            if (got > 0) crc = crc32(crc, inbuf, static_cast<uInt>(got));
+            if (got > 0) crc = libdeflate_crc32(crc, inbuf, static_cast<uInt>(got));
             zs.next_in = inbuf;
             zs.avail_in = static_cast<uInt>(got);
             int flush = last ? Z_FINISH : Z_NO_FLUSH;
@@ -5122,7 +5123,7 @@ bool zip_write_legacy(const std::vector<std::wstring>& inputs,
             return abort_with(L"Write failed: " + zip_path);
         }
 
-        uLong crc = crc32(0L, Z_NULL, 0);
+        uLong crc = libdeflate_crc32(0L, Z_NULL, 0);
         std::uint64_t comp_size = 0;
         if (!is_dir) {
             FILE* in = _wfopen(item.source.c_str(), L"rb");
@@ -5153,7 +5154,7 @@ bool zip_write_legacy(const std::vector<std::wstring>& inputs,
             for (;;) {
                 size_t got = std::fread(buf, 1, sizeof(buf), in);
                 bool last = std::feof(in) != 0;
-                if (got > 0) crc = crc32(crc, buf, static_cast<uInt>(got));
+                if (got > 0) crc = libdeflate_crc32(crc, buf, static_cast<uInt>(got));
                 if (method == 0) {
                     if (got > 0 && !write_all(out, buf, got)) {
                         ok = false; failmsg = L"Write failed: " + zip_path; break;
@@ -5402,7 +5403,9 @@ bool archive_write(const std::vector<std::wstring>& inputs,
         // (level 12 at maximum/ultra beats stock deflate-9 ratio at
         // several times the speed). ".zipx" carries Zstd method 93.
         int method = ends(L".zipx") ? 93 : 8;
-        static const int kZstdLevels[4] = {1, 9, 19, 22};
+        // L19 (not 22) at the top: on per-entry sizes the extra level buys
+        // ~nothing (window auto-clamps to pledged size) at ~1.7x the cost.
+        static const int kZstdLevels[4] = {1, 9, 19, 19};
         static const int kDeflateLevels[4] = {1, 6, 12, 12};
         return zip_write(inputs, archive_path, progress, error, method,
                          kZstdLevels[effort], kDeflateLevels[effort], threads);

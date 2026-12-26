@@ -316,8 +316,12 @@ if (-not $SkipWinRAR) {
     # directory with -r. It also exits 6 after a successful run on this
     # build ("The system cannot find the file specified" after Done),
     # so timed-run success below is file-existence based for WinRAR.
-    $cells += @{ Tool = "WinRAR"; Case = "zip -m3"; Make = { param($out) & $rarExe a -zip -ep1 -r -m3 $out $src }; Ext = "zip" }
-    $cells += @{ Tool = "WinRAR"; Case = "zip -m5 (best)"; Make = { param($out) & $rarExe a -zip -ep1 -r -m5 $out $src }; Ext = "zip" }
+    # Rar.exe on this build CANNOT write ZIP at all: every "-zip" attempt
+    # silently produced a RAR5 archive (verified by magic bytes; the
+    # resulting rows were byte-identical to the RAR reference). WinRAR's
+    # ZIP writer is GUI-only (and ZIP deflate there is 32 KiB-window
+    # Deflate per WinRAR docs), so WinRAR appears only as the RAR
+    # reference below; the honest ZIP-format peers are LC and 7-Zip.
     if (-not $ZipOnly) {
         $cells += @{ Tool = "WinRAR"; Case = "rar -m5 -md256m (reference)"; Make = { param($out) & $rarExe a -ep1 -r -m5 -md256m $out $src }; Ext = "rar" }
     }

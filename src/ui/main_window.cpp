@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <map>
@@ -682,7 +683,7 @@ void MainWindow::apply_theme_mode()
 // (720x788, 16px window margins, 8px gaps between bands, 16px card padding,
 // inner column 32..688). Single source of truth for paint and hit-testing:
 //   header        16..64    app icon 24..56, title 18..42, subtitle 42..58
-//   toolbar       72..112   Add | Extract Here | Test | Clear | Compress
+//   toolbar       46..78    Add | Extract Here | Test | Clear | Compress (32px, content-sized)
 //   path bar      120..152  read-only address field (target path)
 //   table card    160..460  column header 172..192, divider 196,
 //                           rows 204..428 (32px contiguous), hint 436..452
@@ -731,20 +732,53 @@ MainWindow::Layout MainWindow::layout() const
         }
     }
 
-    if (browse_mode()) {
-        // Browse toolbar (same band): Close | Extract all |
-        // Extract to folder… | Extract selected | Test
-        lay.btn_add_files = logical_rect(dpi_, 16, 40, 140, 84);
-        lay.btn_extract = logical_rect(dpi_, 148, 40, 276, 84);
-        lay.btn_extract_to = logical_rect(dpi_, 284, 40, 436, 84);
-        lay.btn_extract_selected = logical_rect(dpi_, 444, 40, 588, 84);
-        lay.btn_test = logical_rect(dpi_, inner_r - 108, 40, inner_r, 84);
-    } else {
-        lay.btn_add_files = logical_rect(dpi_, 16, 40, 140, 84);
-        lay.btn_extract = logical_rect(dpi_, 148, 40, 276, 84);
-        lay.btn_test = logical_rect(dpi_, 284, 40, 380, 84);
-        lay.btn_clear = logical_rect(dpi_, 388, 40, 500, 84);
-        lay.btn_compress = logical_rect(dpi_, inner_r - 196, 40, inner_r, 84);
+    {
+        // Compact toolbar: 32px tall (band center unchanged at y=62),
+        // widths sized to icon + label + 12px side padding, 8px gaps.
+        // Compress / browse Test stay right-anchored at the inner edge.
+        const int ty0 = 46, ty1 = 78;
+        const int dpi = dpi_ > 0 ? dpi_ : 96;
+        auto btn_w = [&](const wchar_t* glyph, const wchar_t* label) {
+            int icon_px = text_measure(font_icon_, glyph).cx;
+            int label_px = text_measure(font_button_, label).cx;
+            if (icon_px <= 0)
+                icon_px = S(16, dpi);
+            if (label_px <= 0)
+                label_px = S(static_cast<int>(wcslen(label)) * 7, dpi);
+            const int total_px = S(12, dpi) * 2 + icon_px + S(8, dpi) + label_px;
+            return (total_px * 96 + dpi - 1) / dpi;  // logical px, rounded up
+        };
+        static const wchar_t kGlyphAdd[] = L"\uE710";
+        static const wchar_t kGlyphFolderOpen[] = L"\uE838";
+        static const wchar_t kGlyphCheck[] = L"\uE73E";
+        static const wchar_t kGlyphDelete[] = L"\uE74D";
+        static const wchar_t kGlyphCompress[] = L"\uE8B7";
+        static const wchar_t kGlyphBack[] = L"\uE72B";
+        static const wchar_t kGlyphExtractSelected[] = L"\uE8A5";
+        int x = 16;
+        auto place = [&](RECT& r, const wchar_t* glyph, const wchar_t* label) {
+            const int w = btn_w(glyph, label);
+            r = logical_rect(dpi_, x, ty0, x + w, ty1);
+            x += w + 8;
+        };
+        if (browse_mode()) {
+            // Browse toolbar (same band): Close | Extract all |
+            // Extract to folder… | Extract selected | Test (right)
+            place(lay.btn_add_files, kGlyphBack, L"Close archive");
+            place(lay.btn_extract, kGlyphFolderOpen, L"Extract all");
+            place(lay.btn_extract_to, kGlyphFolderOpen, L"Extract to folder…");
+            place(lay.btn_extract_selected, kGlyphExtractSelected, L"Extract selected");
+            const int w = btn_w(kGlyphCheck, L"Test");
+            lay.btn_test = logical_rect(dpi_, inner_r - w, ty0, inner_r, ty1);
+        } else {
+            place(lay.btn_add_files, kGlyphAdd, L"Add files…");
+            place(lay.btn_extract, kGlyphFolderOpen, L"Extract Here");
+            place(lay.btn_test, kGlyphCheck, L"Test");
+            place(lay.btn_clear, kGlyphDelete, L"Clear");
+            // Widest label state ("Working…") so the button never clips.
+            const int w = btn_w(kGlyphCompress, L"Working…");
+            lay.btn_compress = logical_rect(dpi_, inner_r - w, ty0, inner_r, ty1);
+        }
     }
 
     lay.path_bar = logical_rect(dpi_, inner_l, 92, inner_r, 124);
@@ -2483,16 +2517,32 @@ void MainWindow::paint(HDC target)
         const bool accent = enabled && accent_fill;
         COLORREF fill = theme_.control;
         if (accent)
-            fill = hover ? blend_color(theme_.accent,
-                                         theme_.dark ? RGB(255, 255, 255) : RGB(0, 0, 0),
-                                         0.10)
-                         : theme_.accent;
+            fill = hover ? theme_.accent_hover : theme_.accent;
         else if (!enabled)
-            fill = theme_.pressed;
+            fill = theme_.control;
         else if (hover)
             fill = theme_.hover;
         canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill,
-                      accent ? theme_.accent : theme_.border);
+                      accent ? (hover ? theme_.accent_hover : theme_.accent)
+                             : theme_.border);
+    };
+    // Toolbar buttons by role: primary = solid accent; entry (tinted) =
+    // accent blended into the card; neutral = card with accent-tinted
+    // hover. Disabled always falls back to control fill + border.
+    auto toolbar_neutral_button = [&](const RECT& r, bool enabled) {
+        const bool hover = enabled && pt_in(r, hover_pt_);
+        const COLORREF fill = !enabled ? theme_.control
+                                       : (hover ? theme_.hover_accent : theme_.card);
+        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill,
+                      theme_.border);
+    };
+    auto toolbar_tinted_button = [&](const RECT& r, bool enabled) {
+        const bool hover = enabled && pt_in(r, hover_pt_);
+        const COLORREF fill = !enabled ? theme_.control
+                                       : (hover ? theme_.accent_tint_hover
+                                                : theme_.accent_tint);
+        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill,
+                      theme_.border);
     };
     // Segment inside a segmented container: no own border (the container
     // draws it), selected segment accent-filled, hover subtle fill.
@@ -2527,24 +2577,16 @@ void MainWindow::paint(HDC target)
     static const wchar_t kGlyphCheck[] = L"\uE73E";
     static const wchar_t kGlyphDelete[] = L"\uE74D";
     static const wchar_t kGlyphCompress[] = L"\uE8B7";
+    // style: 0 = neutral, 1 = primary (solid accent), 2 = tinted entry action.
     auto toolbar_button = [&](const RECT& r, const wchar_t* glyph,
-                              const std::wstring& label, bool enabled, bool accent) {
-        if (accent)
+                              const std::wstring& label, bool enabled, int style) {
+        if (style == 1)
             accent_button(r, enabled, true);
+        else if (style == 2)
+            toolbar_tinted_button(r, enabled);
         else
-            neutral_button(r, enabled);
-        const COLORREF ink = control_text(enabled, accent);
-        if (r.bottom - r.top >= S(48, dpi_)) {
-            // WinRAR-style stacked toolbar button: icon over label.
-            const int mid = r.top + (r.bottom - r.top) * 3 / 5;
-            RECT icon_rect{r.left, r.top, r.right, mid};
-            RECT label_rect{r.left, mid, r.right, r.bottom};
-            canvas_.text(font_icon_, glyph, icon_rect, DT_CENTER | DT_VCENTER, ink);
-            canvas_.text(font_button_, fit_text(label, r.right - r.left - S(8, dpi_),
-                                                 font_button_),
-                         label_rect, DT_CENTER | DT_VCENTER, ink);
-            return;
-        }
+            toolbar_neutral_button(r, enabled);
+        const COLORREF ink = control_text(enabled, style == 1);
         const int icon_w = canvas_.text_size(font_icon_, glyph).cx;
         const int label_w = canvas_.text_size(font_button_, label).cx;
         const int total = icon_w + S(8, dpi_) + label_w;
@@ -2590,26 +2632,26 @@ void MainWindow::paint(HDC target)
     static const wchar_t kGlyphExtractSelected[] = L"\uE8A5";
     if (browse_mode()) {
         const bool has_selection = !selected_entry_names().empty();
-        toolbar_button(lay.btn_add_files, kGlyphBack, L"Close archive", !busy, false);
+        toolbar_button(lay.btn_add_files, kGlyphBack, L"Close archive", !busy, 0);
         toolbar_button(lay.btn_extract, kGlyphFolderOpen, L"Extract all",
-                       !busy && !browse_entries_.empty(), true);
+                       !busy && !browse_entries_.empty(), 1);
         toolbar_button(lay.btn_extract_to, kGlyphExtractFolder, L"Extract to folder…",
-                       !busy && !browse_entries_.empty(), false);
+                       !busy && !browse_entries_.empty(), 0);
         toolbar_button(lay.btn_extract_selected, kGlyphExtractSelected,
-                       L"Extract selected", !busy && has_selection, false);
+                       L"Extract selected", !busy && has_selection, 0);
         toolbar_button(lay.btn_test, kGlyphCheck, L"Test",
-                       !busy && !browse_archive_.empty(), false);
+                       !busy && !browse_archive_.empty(), 0);
     } else {
         const bool can_extract = !busy && !selected_archive_path().empty();
         const bool can_test = can_extract;
-        toolbar_button(lay.btn_add_files, kGlyphAdd, L"Add files…", !busy, false);
+        toolbar_button(lay.btn_add_files, kGlyphAdd, L"Add files…", !busy, 2);
         toolbar_button(lay.btn_extract, kGlyphFolderOpen, L"Extract Here", can_extract,
-                       false);
-        toolbar_button(lay.btn_test, kGlyphCheck, L"Test", can_test, false);
+                       0);
+        toolbar_button(lay.btn_test, kGlyphCheck, L"Test", can_test, 0);
         toolbar_button(lay.btn_clear, kGlyphDelete, L"Clear",
-                       !busy && !items_.empty(), false);
+                       !busy && !items_.empty(), 0);
         toolbar_button(lay.btn_compress, kGlyphCompress,
-                       busy ? L"Working…" : L"Compress", !busy && !items_.empty(), true);
+                       busy ? L"Working…" : L"Compress", !busy && !items_.empty(), 1);
     }
 
     // Path bar: read-only address field with the current target path

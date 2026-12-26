@@ -98,6 +98,14 @@ Theme load_theme()
     // Text/icon color on top of the accent follows its luminance (white on
     // dark accents, near-black on light accents).
     theme.on_accent = color_luminance(theme.accent) > 0.55 ? RGB(16, 16, 16) : RGB(255, 255, 255);
+    // Derived accent shades for toolbar buttons: primary hover lightens the
+    // accent toward white in dark mode / black in light mode; the tint fills
+    // blend the accent into the card surface.
+    const COLORREF shade_target = theme.dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
+    theme.accent_hover = blend_color(theme.accent, shade_target, 0.10);
+    theme.accent_tint = blend_color(theme.card, theme.accent, 0.15);
+    theme.accent_tint_hover = blend_color(theme.card, theme.accent, 0.25);
+    theme.hover_accent = blend_color(theme.hover, theme.accent, 0.15);
     return theme;
 }
 
