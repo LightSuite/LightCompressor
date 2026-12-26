@@ -73,6 +73,7 @@ task detail only.
 - Theme follows Windows light/dark + accent automatically; no theme switch or decorative pills that look like status.
 - Shell integration is modern-only (sparse package + `IExplorerCommand`); never ship legacy `HKCR\*\shell\<verb>` context menus, and never load compression core code into Explorer. File associations must save the previous ProgID per extension and restore it on uninstall; the effective default is the hash-protected UserChoice/UserChoiceLatest key, written only through the self-checked `assoc_hash` writer (refuses unknown hash schemes, never writes a wrong hash).
 - Shared UI state to enumerate before editing shared infrastructure: text/gfx caches and format registry, the reused `Canvas` DIB surface, theme reload on `WM_SETTINGCHANGE`, and any core profile/settings state consumed by both GUI and CLI.
+- Progress reporting: `docs\progress.md` is the living record of measured support, speeds and ratios. Update it in the same change whenever formats, speed or correctness claims move, copying fresh harness output (corpus matrix, zip chain, bench) with dates — never quote unmeasured numbers there or anywhere else. Procedure detail lives in `skills\lightcompressor-qa\SKILL.md`.
 - Never commit, push, tag or publish releases unless the user explicitly asks.
 - English only for code, identifiers, comments, docs, README and release notes; never expose personal paths or machine-specific config.
 

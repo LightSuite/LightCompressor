@@ -23,6 +23,12 @@ instance the agent launched itself.
   `test_edges.ps1`/`test_edges2.ps1`, `test_nested.ps1`, `test_shell.ps1`
   (harness `SHELLTEST_OK`), `test_ui.ps1`, `test_installer.ps1`
   (`TEST_INSTALLER_OK`, sandboxed unattended temp dirs), `bench*.ps1`.
+- Format/integrity evidence: `scripts\test_corpus_matrix.ps1`
+  (external fixtures + self-write rows, SHA256 tree compare),
+  `scripts\test_zip_chain.ps1` (diverse corpus through
+  zip→7z→tar.xz→lcp→zipx→zip with per-hop SHA256), and
+  `scripts\bench_zip.ps1` (LC vs 7-Zip vs WinRAR ratios/speeds,
+  integrity-gated). Their reports land in `build\qa\`.
 - Background: `docs\qa-research.md` (consensus + the PrintWindow-from-PS
   gap: prefer a tiny C++ capture helper over PS interop guesswork).
 
@@ -60,6 +66,29 @@ instance the agent launched itself.
   restore any user state a GUI test mutates; clean up only your own
   captures/processes; sandbox instances only (never a user instance
   launched before the test).
+
+## Progress record (`docs\progress.md`)
+
+`docs\progress.md` is the living, dated record of measured support,
+speeds and ratios (rule in AGENTS.md Invariants; this section is the
+procedure). After any change that touches codecs, containers,
+profiles or I/O:
+
+1. Run the full gate (`scripts\build.bat`), then
+   `test_corpus_matrix.ps1`, `test_zip_chain.ps1` and
+   `bench_zip.ps1` (medium tier unless the change clearly needs
+   large). All must be green before numbers move.
+2. Update `docs\progress.md` in the same change: replace the
+   "latest measured" tables with the fresh output (date, corpus,
+   tier, machine class), keep correction notes when a previous
+   number turns out to have been mismeasured, and move
+   applied-but-unmeasured changes into the "pending measurement"
+   list instead of quoting expected gains.
+3. If support changed, update `docs\formats-support.md` too (the
+   normative truth table) — `progress.md` only summarizes it.
+
+Never hand-edit numbers from memory: copy them from the harness
+CSV/report output of the run you just did.
 
 ## External skills (optional, not vendored)
 
