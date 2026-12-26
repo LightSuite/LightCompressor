@@ -80,11 +80,17 @@ struct AssocExt {
 };
 
 constexpr AssocExt kAssocExts[] = {
-    {L"LCP", L".lcp", true},       {L"ZIP", L".zip", true},
-    {L"TAR", L".tar", true},       {L"GZ", L".gz", true},
-    {L"TGZ", L".tgz", true},       {L"TAR.GZ", L".tar.gz", true},
-    {L"ZST", L".zst", true},       {L"TAR.ZST", L".tar.zst", true},
-    {L"LZ4", L".lz4", true},       {L"TAR.LZ4", L".tar.lz4", true},
+    {L"LCP", L".lcp", true},         {L"ZIP", L".zip", true},
+    {L"ZIPX", L".zipx", true},       {L"7Z", L".7z", true},
+    {L"RAR", L".rar", true},         {L"TAR", L".tar", true},
+    {L"TAR.GZ", L".tar.gz", true},   {L"TGZ", L".tgz", true},
+    {L"TAR.BZ2", L".tar.bz2", true}, {L"TAR.XZ", L".tar.xz", true},
+    {L"TAR.ZST", L".tar.zst", true}, {L"TAR.LZ4", L".tar.lz4", true},
+    {L"TAR.BR", L".tar.br", true},   {L"GZ", L".gz", true},
+    {L"BZ2", L".bz2", true},         {L"XZ", L".xz", true},
+    {L"ZST", L".zst", true},         {L"LZ4", L".lz4", true},
+    {L"BR", L".br", true},           {L"LZMA", L".lzma", true},
+    {L"CAB", L".cab", true},         {L"ISO", L".iso", true},
 };
 constexpr size_t kAssocCount = std::size(kAssocExts);
 
@@ -93,10 +99,16 @@ constexpr size_t kAssocCount = std::size(kAssocExts);
 bool opens_in_lightcompressor(const wchar_t* ext)
 {
     return std::wcscmp(ext, L".lcp") == 0 || std::wcscmp(ext, L".zip") == 0 ||
-           std::wcscmp(ext, L".tar") == 0 || std::wcscmp(ext, L".gz") == 0 ||
-           std::wcscmp(ext, L".tgz") == 0 || std::wcscmp(ext, L".tar.gz") == 0 ||
-           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".tar.zst") == 0 ||
-           std::wcscmp(ext, L".lz4") == 0 || std::wcscmp(ext, L".tar.lz4") == 0;
+           std::wcscmp(ext, L".zipx") == 0 || std::wcscmp(ext, L".7z") == 0 ||
+           std::wcscmp(ext, L".rar") == 0 || std::wcscmp(ext, L".tar") == 0 ||
+           std::wcscmp(ext, L".tar.gz") == 0 || std::wcscmp(ext, L".tgz") == 0 ||
+           std::wcscmp(ext, L".tar.bz2") == 0 || std::wcscmp(ext, L".tar.xz") == 0 ||
+           std::wcscmp(ext, L".tar.zst") == 0 || std::wcscmp(ext, L".tar.lz4") == 0 ||
+           std::wcscmp(ext, L".tar.br") == 0 || std::wcscmp(ext, L".gz") == 0 ||
+           std::wcscmp(ext, L".bz2") == 0 || std::wcscmp(ext, L".xz") == 0 ||
+           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".lz4") == 0 ||
+           std::wcscmp(ext, L".br") == 0 || std::wcscmp(ext, L".lzma") == 0 ||
+           std::wcscmp(ext, L".cab") == 0 || std::wcscmp(ext, L".iso") == 0;
 }
 
 struct InstallChoices {
@@ -1282,6 +1294,11 @@ void paint_setup(UiState& st)
     if (!st.status.empty()) {
         draw_wrapped(c, st.fonts.small_strong, st.status, st.rc_status,
                      st.status_error ? st.theme.bad : st.theme.accent, st.s(17), 2);
+    } else if (st.stage == UiState::Stage::Idle) {
+        draw_wrapped(c, st.fonts.small,
+                     L"Associations you claim here are automatically restored to their "
+                     L"previous owners when you uninstall.",
+                     st.rc_status, st.theme.text2, st.s(17), 2);
     }
     const bool idle = st.stage == UiState::Stage::Idle;
     button(st.rc_secondary, L"Cancel", false, false, st.hover_secondary, idle);
@@ -1759,7 +1776,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     RegisterClassExW(&wc);
 
     const int cw = st->s(620);
-    const int ch = st->s(st->mode == UiState::Mode::Install ? 800 : 420);
+    const int ch = st->s(st->mode == UiState::Mode::Install ? 800 : 320);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;

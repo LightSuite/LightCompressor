@@ -28,7 +28,10 @@ def make_tile(size=S):
         gd.line([(0, y), (size, y)], fill=c)
     mask = Image.new("L", (size, size), 0)
     md = ImageDraw.Draw(mask)
-    inset = 32
+    # Near-full-bleed tile: at taskbar sizes a floating tile with a
+    # transparent margin reads small and lets the shell's button frame
+    # dominate the icon. Only rounded corners stay transparent.
+    inset = 4
     md.rounded_rectangle([inset, inset, size - inset, size - inset],
                          radius=224, fill=255)
     tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))

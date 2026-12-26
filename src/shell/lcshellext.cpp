@@ -76,13 +76,13 @@ enum class Action {
     Separator,
 };
 
-// Extensions the core can actually read/extract (lcp/zip/tar/gz/tgz) plus
-// formats sniffed with a clean unsupported error (7z/rar/bz2/xz/zst/iso…):
-// the cascade shows the extract verbs for all of them, exactly like
-// WinRAR does for its archive types.
+// Extensions the core can actually read/extract (all formats in
+// docs/formats-support.md): the cascade shows the extract verbs for
+// all of them, exactly like WinRAR does for its archive types.
 const wchar_t* archive_extensions[] = {
-    L".lcp", L".zip", L".7z", L".rar", L".tar", L".gz", L".tgz", L".bz2", L".xz",
-    L".zst", L".lz4", L".cab", L".iso", L".lzh", L".zipx", L".001",
+    L".lcp", L".zip", L".zipx", L".7z", L".rar", L".tar", L".gz", L".tgz",
+    L".bz2", L".xz", L".zst", L".lz4", L".br", L".lzma", L".cab", L".iso",
+    L".001",
 };
 
 std::wstring lower_copy(std::wstring s)

@@ -31,24 +31,33 @@ struct AssocExt {
     const wchar_t* ext;   // with dot, e.g. L".zip"
 };
 constexpr AssocExt kAssocExts[] = {
-    {L"LCP", L".lcp"},       {L"ZIP", L".zip"},       {L"TAR", L".tar"},
-    {L"GZ", L".gz"},         {L"TGZ", L".tgz"},       {L"TAR.GZ", L".tar.gz"},
-    {L"ZST", L".zst"},       {L"TAR.ZST", L".tar.zst"},
-    {L"LZ4", L".lz4"},       {L"TAR.LZ4", L".tar.lz4"},
+    {L"LCP", L".lcp"},         {L"ZIP", L".zip"},         {L"ZIPX", L".zipx"},
+    {L"7Z", L".7z"},           {L"RAR", L".rar"},         {L"TAR", L".tar"},
+    {L"TAR.GZ", L".tar.gz"},   {L"TGZ", L".tgz"},         {L"TAR.BZ2", L".tar.bz2"},
+    {L"TAR.XZ", L".tar.xz"},   {L"TAR.ZST", L".tar.zst"}, {L"TAR.LZ4", L".tar.lz4"},
+    {L"TAR.BR", L".tar.br"},   {L"GZ", L".gz"},           {L"BZ2", L".bz2"},
+    {L"XZ", L".xz"},           {L"ZST", L".zst"},         {L"LZ4", L".lz4"},
+    {L"BR", L".br"},           {L"LZMA", L".lzma"},       {L"CAB", L".cab"},
+    {L"ISO", L".iso"},
 };
 constexpr size_t kAssocCount = std::size(kAssocExts);
 
-// Only formats the core actually opens are listed at all: claiming
-// .7z/.rar/... associations would break double-click (clean
-// "unsupported" error instead of the previous app).
+// Only formats the core actually opens are listed at all, so every
+// association is safe to claim as the effective default.
 bool opens_in_lightcompressor(const wchar_t* ext)
 {
     // Table extensions are stored lowercase.
     return std::wcscmp(ext, L".lcp") == 0 || std::wcscmp(ext, L".zip") == 0 ||
-           std::wcscmp(ext, L".tar") == 0 || std::wcscmp(ext, L".gz") == 0 ||
-           std::wcscmp(ext, L".tgz") == 0 || std::wcscmp(ext, L".tar.gz") == 0 ||
-           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".tar.zst") == 0 ||
-           std::wcscmp(ext, L".lz4") == 0 || std::wcscmp(ext, L".tar.lz4") == 0;
+           std::wcscmp(ext, L".zipx") == 0 || std::wcscmp(ext, L".7z") == 0 ||
+           std::wcscmp(ext, L".rar") == 0 || std::wcscmp(ext, L".tar") == 0 ||
+           std::wcscmp(ext, L".tar.gz") == 0 || std::wcscmp(ext, L".tgz") == 0 ||
+           std::wcscmp(ext, L".tar.bz2") == 0 || std::wcscmp(ext, L".tar.xz") == 0 ||
+           std::wcscmp(ext, L".tar.zst") == 0 || std::wcscmp(ext, L".tar.lz4") == 0 ||
+           std::wcscmp(ext, L".tar.br") == 0 || std::wcscmp(ext, L".gz") == 0 ||
+           std::wcscmp(ext, L".bz2") == 0 || std::wcscmp(ext, L".xz") == 0 ||
+           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".lz4") == 0 ||
+           std::wcscmp(ext, L".br") == 0 || std::wcscmp(ext, L".lzma") == 0 ||
+           std::wcscmp(ext, L".cab") == 0 || std::wcscmp(ext, L".iso") == 0;
 }
 
 std::wstring join_ws(const std::wstring& a, const std::wstring& b)

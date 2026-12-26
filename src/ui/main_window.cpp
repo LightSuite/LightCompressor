@@ -926,6 +926,37 @@ void MainWindow::clear_items()
         InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+namespace {
+
+// Longest-suffix match of a writable foreign extension on a file name.
+// Returns the extension (lowercase, with dot) or empty when unknown.
+std::wstring known_write_ext_of(const std::wstring& path) {
+    static const wchar_t* const kExts[] = {
+        L".tar.gz", L".tar.bz2", L".tar.xz", L".tar.zst", L".tar.lz4",
+        L".tar.br", L".zipx", L".lcp",  L".zip",  L".tgz",  L".tar",
+        L".7z",   L".cab",  L".gz",   L".bz2",  L".xz",   L".zst",
+        L".lz4",  L".br",
+    };
+    std::wstring low = path;
+    for (auto& c : low)
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    for (const wchar_t* suf : kExts) {
+        const std::wstring s(suf);
+        if (low.size() > s.size() &&
+            low.compare(low.size() - s.size(), s.size(), s) == 0)
+            return s;
+    }
+    return {};
+}
+
+}  // namespace
+
+std::wstring MainWindow::effective_format_ext() const
+{
+    if (!format_ext_.empty()) return format_ext_;
+    return use_zip_ ? L".zip" : L".lcp";
+}
+
 std::wstring MainWindow::derived_archive_path() const
 {
     if (items_.empty())
@@ -944,7 +975,7 @@ std::wstring MainWindow::derived_archive_path() const
     }
     if (base.empty())
         base = L"Archive";
-    return join_path(dir, base + (use_zip_ ? L".zip" : L".lcp"));
+    return join_path(dir, base + effective_format_ext());
 }
 
 std::wstring MainWindow::archive_path_for_extract() const
@@ -1315,7 +1346,13 @@ static int g_dlg_caret = 0;
 static std::size_t g_dlg_scroll = 0;
 static bool g_dlg_caret_on = true;
 static RECT g_dlg_rc_edit{};
-static RECT g_dlg_rc_fmt[2]{};
+static RECT g_dlg_rc_fmt[6]{};
+static const wchar_t* const kDlgFormats[6] = {L".lcp", L".zip", L".zipx",
+                                              L".7z", L".tar.zst", L".tar.xz"};
+static const wchar_t* const kDlgFormatLabels[6] = {
+    L".lcp (native)", L".zip (compatible)", L".zipx (zstd)",
+    L".7z", L".tar.zst", L".tar.xz"};
+static int g_compact_fmt = 0;
 static RECT g_dlg_rc_prof[5]{};
 static RECT g_dlg_rc_ok{};
 static RECT g_dlg_rc_cancel{};
@@ -1333,8 +1370,11 @@ static void dlg_compute_rects(HWND hwnd)
     };
     g_dlg_rc_edit = R(20, 36, cw - 20, 72);
     const int col_w = (cw - 40 - 16) / 3;
-    g_dlg_rc_fmt[0] = R(20, 112, 20 + 230, 138);
-    g_dlg_rc_fmt[1] = R(262, 112, 262 + 230, 138);
+    for (int i = 0; i < 6; ++i) {
+        const int x = 20 + (i % 3) * (col_w + 8);
+        const int y = 112 + (i / 3) * 30;
+        g_dlg_rc_fmt[i] = R(x, y, x + col_w, y + 26);
+    }
     for (int i = 0; i < 5; ++i) {
         const int x = 20 + (i % 3) * (col_w + 8);
         const int y = 182 + (i / 3) * 34;
@@ -1353,6 +1393,7 @@ LRESULT CALLBACK compress_dialog_wndproc(HWND hwnd, UINT message, WPARAM wparam,
         if (ok && owner) {
             owner->compress_output_override_ = g_dlg_text;
             owner->use_zip_ = g_compact_fmt_zip != 0;
+            owner->format_ext_ = kDlgFormats[g_compact_fmt];
             owner->profile_index_ = g_compact_profile_sel;
             owner->save_config();
             g_compact_ok = true;
@@ -1449,8 +1490,8 @@ LRESULT CALLBACK compress_dialog_wndproc(HWND hwnd, UINT message, WPARAM wparam,
                             RECT{r.left + S(26), r.top, r.right, r.bottom},
                             DT_LEFT | DT_VCENTER, theme.text);
         };
-        radio(g_dlg_rc_fmt[0], L".lcp (LightCompressor)", g_compact_fmt_zip == 0);
-        radio(g_dlg_rc_fmt[1], L".zip (compatible)", g_compact_fmt_zip == 1);
+        for (int i = 0; i < 6; ++i)
+            radio(g_dlg_rc_fmt[i], kDlgFormatLabels[i], g_compact_fmt == i);
         static const wchar_t* const kNames[5] = {L"Store", L"Fast", L"Default",
                                                  L"Maximum", L"Ultra"};
         for (int i = 0; i < 5; ++i)
@@ -1574,9 +1615,10 @@ LRESULT CALLBACK compress_dialog_wndproc(HWND hwnd, UINT message, WPARAM wparam,
             }
             return 0;
         }
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 6; ++i) {
             if (PtInRect(&g_dlg_rc_fmt[i], pt)) {
-                g_compact_fmt_zip = i;
+                g_compact_fmt = i;
+                g_compact_fmt_zip = (i == 1) ? 1 : 0;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -1648,6 +1690,12 @@ bool MainWindow::show_compress_dialog()
     g_compact_done = false;
     g_compact_ok = false;
     g_compact_fmt_zip = use_zip_ ? 1 : 0;
+    g_compact_fmt = g_compact_fmt_zip;
+    {
+        const std::wstring ext = effective_format_ext();
+        for (int i = 0; i < 6; ++i)
+            if (ext == kDlgFormats[i]) g_compact_fmt = i;
+    }
     g_compact_profile_sel = profile_index_;
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightCompressor.AddArchive",
                                L"Add to archive",
@@ -1822,15 +1870,22 @@ void MainWindow::start_compress()
                                ? derived_archive_path()
                                : compress_output_override_;
     if (!compress_output_override_.empty()) {
-        // The dialog's format radio wins over a typed extension.
-        const std::wstring want = use_zip_ ? L".zip" : L".lcp";
-        const std::size_t slash = archive.find_last_of(L"\\/");
-        const std::size_t dot = archive.rfind(L'.');
-        if (dot != std::wstring::npos &&
-            (slash == std::wstring::npos || dot > slash))
-            archive = archive.substr(0, dot) + want;
-        else
-            archive += want;
+        // A known typed extension wins as-is; otherwise the chosen
+        // format chip (or the .lcp/.zip toggle) decides the extension.
+        const std::wstring typed_ext = known_write_ext_of(archive);
+        if (!typed_ext.empty()) {
+            format_ext_ = typed_ext;
+            use_zip_ = typed_ext == L".zip";
+        } else {
+            const std::wstring want = effective_format_ext();
+            const std::size_t slash = archive.find_last_of(L"\\/");
+            const std::size_t dot = archive.rfind(L'.');
+            if (dot != std::wstring::npos &&
+                (slash == std::wstring::npos || dot > slash))
+                archive = archive.substr(0, dot) + want;
+            else
+                archive += want;
+        }
     }
     if (archive.empty()) {
         set_status(L"Could not derive an output archive path.", true);
@@ -2238,12 +2293,14 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         }
         if (!browse_mode() && pt_in(lay.btn_fmt_lcp, pt)) {
             use_zip_ = false;
+            format_ext_ = L".lcp";
             save_config();
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
         if (!browse_mode() && pt_in(lay.btn_fmt_zip, pt)) {
             use_zip_ = true;
+            format_ext_ = L".zip";
             save_config();
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;

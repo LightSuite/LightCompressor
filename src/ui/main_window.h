@@ -160,6 +160,7 @@ private:
     void remove_item(int index);
     void clear_items();
     std::wstring derived_archive_path() const;
+    std::wstring effective_format_ext() const;  // format_ext_ or .lcp/.zip by use_zip_
     std::wstring archive_path_for_extract() const;
     std::wstring extract_dest_for(const std::wstring& archive) const;
     void start_compress();
@@ -228,6 +229,7 @@ private:
 
     int profile_index_ = 2;  // Default
     bool use_zip_ = false;
+    std::wstring format_ext_;  // chosen output extension; empty = .lcp/.zip by use_zip_
     std::wstring output_dir_;
     std::wstring compress_output_override_;  // set by the compress dialog
 
