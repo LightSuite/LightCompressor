@@ -41,7 +41,10 @@ struct ProfileConfig {
     bool lzma_extreme = false;
     std::uint32_t lzma_nice_len = 0;   // 0 = encoder default for preset
     std::uint32_t lzma_depth = 0;      // 0 = encoder default for preset
-    bool allow_lzma = false;     // per-chunk chooser may pick LZMA2
+    bool allow_lzma = false;     // per-chunk chooser may pick LZMA2 (FAST-LZMA2)
+    int fl2_level = 0;           // FAST-LZMA2 level 1..10 (0 = from lzma_preset/extreme)
+    bool fl2_high = false;       // FAST-LZMA2 high-compression parameter table
+    unsigned fl2_threads = 0;    // threads per FL2 job (0 = auto: hw/2, gate divides jobs)
     bool allow_bcj_x86 = false;  // reversible x86 BCJ pre-filter on executables
     bool allow_delta = false;    // reversible byte-delta on PCM-like data
     std::uint64_t sample_bytes = 256ull * 1024;  // chooser sees at most this much
@@ -73,15 +76,15 @@ inline ProfileConfig profile_for(ProfileId id) {
             break;
         case ProfileId::Fast:
             c.name = "Fast";
-            c.target_chunk_bytes = 1ull * 1024 * 1024;
-            c.zstd_window_bytes = 1ull * 1024 * 1024;
+            c.target_chunk_bytes = 2ull * 1024 * 1024;
+            c.zstd_window_bytes = 2ull * 1024 * 1024;
             c.zstd_level = -3;  // zstd fast mode: very quick, modest ratio
             c.sample_bytes = 64ull * 1024;
             c.io_buffer_bytes = 128ull * 1024 * 1024;
             break;
         case ProfileId::Default:
             c.name = "Default";
-            c.target_chunk_bytes = 4ull * 1024 * 1024;
+            c.target_chunk_bytes = 8ull * 1024 * 1024;
             c.zstd_window_bytes = 8ull * 1024 * 1024;
             // Cold-bench tuned (scripts/bench-cold.ps1, 250 MiB corpus):
             // level 9 strictly dominated level 3 (better ratio, faster
@@ -91,40 +94,45 @@ inline ProfileConfig profile_for(ProfileId id) {
             break;
         case ProfileId::Maximum:
             c.name = "Maximum";
-            // Cold-bench tuned: 16 MiB/32 MiB window vs 4 MiB/8 MiB at the
-            // same level differed by only ~0.1pt ratio but ~1.5x compress
-            // time; LZMA2 trials are additionally sample-gated in
-            // container.cpp. Was 16 MiB chunk / 32 MiB window.
-            c.target_chunk_bytes = 8ull * 1024 * 1024;
-            c.zstd_window_bytes = 16ull * 1024 * 1024;
+            // Fixed codec by class (no serial trial races): FAST-LZMA2
+            // level 8 / 32 MiB dict for chunks >= 1 MiB, zstd-19 below.
+            // 16 MiB chunks with dict = 2x chunk keep solid-style ratio
+            // within ~1pt while FL2 MT keeps every worker busy.
+            c.target_chunk_bytes = 16ull * 1024 * 1024;
+            c.zstd_window_bytes = 8ull * 1024 * 1024;
             c.zstd_level = 19;
-            c.lzma_dict_bytes = 64ull * 1024 * 1024;
+            c.lzma_dict_bytes = 32ull * 1024 * 1024;
             c.lzma_preset = 9;
             c.lzma_extreme = true;
+            c.fl2_level = 8;
+            c.fl2_threads = 4;
             c.allow_lzma = true;
             c.allow_bcj_x86 = true;
             c.allow_delta = true;
-            c.lzma_min_gain = 0.03;
-            c.min_chunk_for_lzma = 8ull * 1024 * 1024;
+            c.lzma_min_gain = 0.03;  // legacy field (trial race removed)
+            c.min_chunk_for_lzma = 1ull * 1024 * 1024;
             c.thread_factor_percent = 100;
             c.lzma_memory_budget_bytes = 2ull * 1024 * 1024 * 1024;
             break;
         case ProfileId::Ultra:
             c.name = "Ultra";
             c.target_chunk_bytes = 32ull * 1024 * 1024;
-            c.zstd_window_bytes = 128ull * 1024 * 1024;
-            c.zstd_level = 22;  // zstd --ultra ceiling
-            c.lzma_dict_bytes = 256ull * 1024 * 1024;
+            c.zstd_window_bytes = 8ull * 1024 * 1024;
+            c.zstd_level = 19;  // small chunks only; FL2 carries Ultra
+            c.lzma_dict_bytes = 64ull * 1024 * 1024;
             c.lzma_preset = 9;
             c.lzma_extreme = true;
             c.lzma_nice_len = 273;
             c.lzma_depth = 0;  // 0 = preset default (deep search is preset-bound)
+            c.fl2_level = 10;
+            c.fl2_high = true;
+            c.fl2_threads = 6;
             c.allow_lzma = true;
             c.allow_bcj_x86 = true;
             c.allow_delta = true;
             c.sample_bytes = 512ull * 1024;
-            c.lzma_min_gain = 0.02;
-            c.min_chunk_for_lzma = 16ull * 1024 * 1024;
+            c.lzma_min_gain = 0.02;  // legacy field (trial race removed)
+            c.min_chunk_for_lzma = 1ull * 1024 * 1024;
             c.thread_factor_percent = 100;
             c.lzma_memory_budget_bytes = 4ull * 1024 * 1024 * 1024;
             c.io_buffer_bytes = 512ull * 1024 * 1024;

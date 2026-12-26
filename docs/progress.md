@@ -35,16 +35,16 @@ SHA256-tree-verified before its row was recorded
 
 | Cell | Archive bytes | Ratio | Compress | Integrity |
 |---|---|---|---|---|
-| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 826.2 MiB/s | PASS |
-| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 524.6 MiB/s | PASS |
-| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 99.6 MiB/s | PASS |
-| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 100.5 MiB/s | PASS |
-| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 27.4 MiB/s | PASS |
-| LC lcp Ultra (native) | 40,531,962 | 25.27% | 3.7 MiB/s | PASS |
-| 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 121.6 MiB/s | PASS |
-| 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.4 MiB/s | PASS |
-| 7-Zip 7z -mx=9 (reference) | 38,011,892 | 23.69% | 9.8 MiB/s | PASS |
-| WinRAR rar -m5 (reference) | 42,852,996 | 26.71% | 54.3 MiB/s | PASS |
+| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 843.2 MiB/s | PASS |
+| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 523.2 MiB/s | PASS |
+| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 101.4 MiB/s | PASS |
+| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 101.6 MiB/s | PASS |
+| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 28.7 MiB/s | PASS |
+| LC lcp Ultra (native, FAST-LZMA2) | 40,750,014 | 25.40% | 21.8 MiB/s | PASS |
+| 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 122.9 MiB/s | PASS |
+| 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.7 MiB/s | PASS |
+| 7-Zip 7z -mx=9 (reference) | 38,011,892 | 23.69% | 9.6 MiB/s | PASS |
+| WinRAR rar -m5 (reference) | 42,852,996 | 26.71% | 55.1 MiB/s | PASS |
 
 Correction (2026-12-26): earlier WinRAR "zip" rows in this table
 were RAR5 artifacts — `Rar.exe` on this build silently writes RAR
@@ -56,14 +56,27 @@ WinRAR only as the RAR-format reference. Our ZIP-format peers are
 
 Reading: LC zip Maximum matches 7-Zip `-mx=9` ratio at ~7x the
 speed; method-93 zipx matches WinRAR's RAR5 ratio inside a ZIP
-container; native `.lcp` Ultra ratio is good but its speed is the
-worst in the table (retune pending, see below).
+container; native `.lcp` Ultra (FAST-LZMA2, fixed codec by class,
+BCJ-x86 on executables) now beats zipx on ratio (25.40% vs 26.68%)
+at comparable speed.
 
-Round-2 re-measure (same day, after libdeflate 1.24→1.27, hardware
-CRC32, zipx L19/windowLog≤23): zip Maximum/Ultra 57→~100 MiB/s at
-identical ratio (+76%); Fast/Default within noise (+3%/+2%);
-zipx unchanged (26.68%, ~27 MiB/s — L19 vs L22 is a wash at these
-entry sizes). Native lcp untouched this round.
+Round-2 re-measures (same day): libdeflate 1.24→1.27 + hardware
+CRC32 took zip Maximum/Ultra 57→~100 MiB/s at identical ratio;
+zipx L19/windowLog≤23 was neutral (~27-29 MiB/s). Native retune
+(FAST-LZMA2 L8/L10 fixed-by-class, gate by FL2 jobs, thread-local
+zstd contexts): lcp Ultra 25.27%@3.7 MiB/s → 25.40%@21.8 MiB/s
+(5.9x faster, acceptance gate ≤25.5% and ≥10 MiB/s met). Persistent
+overlapped IO handles landed the same round; effect within noise
+on this CPU-bound corpus (no regression, integrity unchanged).
+
+### Multi-drive (same day, `-DataDrive`)
+
+Same corpus regenerated per volume; ratios identical everywhere
+(compression is CPU-bound). Extraction is where disks differ —
+zipx extract: C: NVMe 641 MiB/s, E: SATA SSD 803 MiB/s, F: HDD
+350 MiB/s; lcp extract ~390-410 MiB/s on all three (page-cache
+assisted after warmup runs). Full per-drive CSVs:
+`E:\LightCompressorBench-medium\`, `F:\LightCompressorBench-medium\`.
 
 ### Corpus matrix — `scripts\test_corpus_matrix.ps1`
 
@@ -101,25 +114,26 @@ after every hop.
 ## Applied but NOT yet measured (do not quote as gains)
 
 As of 2026-12-26 the tree contains, pending a fresh bench run:
-main-window toolbar polish (compact 32px buttons, system-accent
-colors; visual only, verified by screenshot 2026-12-26). Everything
-in the tables above is measured; expected gains from research
-reports become claims only after `bench_zip.ps1` re-runs green and
-this table is updated with its output.
+nothing performance-shaped — libdeflate 1.27/CRC32, zipx tuning,
+FAST-LZMA2 native retune and IO handles are all measured above.
+Main-window toolbar polish (compact 32px buttons, system-accent
+colors) is visual-only and was screenshot-verified 2026-12-26.
+Expected gains from research reports become claims only after
+`bench_zip.ps1` re-runs green and this table is updated with its
+output.
 
 ## Known gaps / next optimization targets
 
-1. Native `.lcp` Maximum/Ultra retune (research complete:
-   FAST-LZMA2 solid-style encode, fixed codec-per-class instead of
-   serial trials, ungated LZMA; acceptance: ≤25.5% at ≥10 MiB/s on
-   the bench corpus).
-2. I/O handle work (producer handle cache, persistent overlapped
-   extract handles, shared overlapped archive reads).
-3. Spanned multi-cabinet CAB reading; ISO writing; BCJ/Delta
+1. Native `.lcp` further tuning: solid-stream mode for very large
+   inputs (long-range matching), delta distance by sample width,
+   per-archive dictionaries for many-tiny-files corpora — only with
+   a bench proving the gain first.
+2. Spanned multi-cabinet CAB reading; ISO writing; BCJ/Delta
    filters via method-95 XZ entries (research complete, not
    implemented).
-4. Single-huge-file ZIP entry speed (pigz-style chunked deflate)
-   if profiled hot.
+3. Single-huge-file ZIP entry speed (pigz-style chunked deflate)
+   if profiled hot; our own `.7z` writer speed/ratio cell in
+   `bench_zip.ps1` (currently only interop-verified).
 
 ## How to update this file
 

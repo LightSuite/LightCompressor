@@ -7,7 +7,13 @@
 # script is a claim until the integrity column says PASS.
 #
 #   scripts\bench_zip.ps1 [-Tier medium|large] [-Runs 3] [-SkipWinRAR]
-#                         [-ZipOnly] [-WorkDir <path>]
+#                         [-ZipOnly] [-WorkDir <path>] [-DataDrive <letter>]
+#
+# Corpus and archives live on one volume per run so results are honest
+# per-disk numbers: default is the repo volume (C:, NVMe here); pass
+# -DataDrive E (SATA SSD) or F (HDD) to generate the corpus and write
+# archives on that drive instead. CPU-bound cells barely move; I/O-bound
+# ones (extract, store, huge random files) show the disk difference.
 #
 # Corpus (seeded, regenerated only when missing):
 #   text/  word-salad documents + logs + csv/json (highly compressible)
@@ -22,7 +28,8 @@ param(
     [int]$Runs = 3,
     [switch]$SkipWinRAR,
     [switch]$ZipOnly,
-    [string]$WorkDir = ""
+    [string]$WorkDir = "",
+    [string]$DataDrive = ""
 )
 $ErrorActionPreference = "Continue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -35,7 +42,14 @@ if (-not $SkipWinRAR -and -not (Test-Path $rarExe)) {
     Write-Warning "WinRAR console (Rar.exe) not found; WinRAR cells will be skipped."
     $SkipWinRAR = $true
 }
-if (-not $WorkDir) { $WorkDir = "$root\build\qa\bench-zip-$Tier" }
+if (-not $WorkDir) {
+    if ($DataDrive) {
+        $WorkDir = "${DataDrive}:\LightCompressorBench-$Tier"
+    } else {
+        $WorkDir = "$root\build\qa\bench-zip-$Tier"
+    }
+}
+Write-Host "bench volume: $WorkDir"
 $src = "$workDir-corpus"
 $cellDir = "$WorkDir\cells"
 New-Item -ItemType Directory -Force $cellDir | Out-Null

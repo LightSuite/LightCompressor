@@ -35,7 +35,7 @@ if "%~1"=="clean-objects" set "FORCE=-Force"
 pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts\build-objects.ps1" %FORCE%
 if errorlevel 1 (popd & exit /b 1)
 set "VENDOR_OBJS="
-for %%F in (build\obj\zs_*.o build\obj\lz_*.o build\obj\zl_*.o build\obj\bz_*.o build\obj\l4_*.o build\obj\br_*.o build\obj\dl_*.o build\obj\ur_*.o build\obj\xxh.o) do set "VENDOR_OBJS=!VENDOR_OBJS! "%%F""
+for %%F in (build\obj\zs_*.o build\obj\lz_*.o build\obj\zl_*.o build\obj\bz_*.o build\obj\l4_*.o build\obj\br_*.o build\obj\dl_*.o build\obj\fl_*.o build\obj\ur_*.o build\obj\xxh.o) do set "VENDOR_OBJS=!VENDOR_OBJS! "%%F""
 set "CORE_OBJS="build\obj\app\src_core_container.o" "build\obj\app\src_core_cli.o""
 set "FORMATS_OBJ="build\obj\app\src_formats_formats.o" "build\obj\app\src_formats_rar_reader.o""
 

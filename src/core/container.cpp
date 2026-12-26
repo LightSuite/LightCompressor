@@ -39,6 +39,7 @@
 #include "../../third_party/lzma-sdk/C/Alloc.h"
 #include "../../third_party/lzma-sdk/C/Lzma2Dec.h"
 #include "../../third_party/lzma-sdk/C/Lzma2Enc.h"
+#include "../../third_party/fast-lzma2/fast-lzma2.h"
 #include "../../third_party/xxhash/xxhash.h"
 #include "../../third_party/zstd/lib/zstd.h"
 #include "../formats/formats.h"
@@ -65,6 +66,7 @@ constexpr std::uint8_t kCodecZstd = 1;
 constexpr std::uint8_t kCodecLzma2 = 2;
 constexpr std::uint8_t kFilterNone = 0;
 constexpr std::uint8_t kFilterDelta1 = 1;
+constexpr std::uint8_t kFilterBcjX86 = 2;
 
 // ---- little-endian writers/readers --------------------------------------
 
@@ -249,7 +251,7 @@ bool parse_index(const std::wstring& path, ArchiveIndex& idx, std::wstring& erro
         ch.xxh64 = c.u64();
         const std::uint32_t slice_count = c.u32();
         if (!c.ok) return corrupt(L"truncated chunk table");
-        if (ch.codec > kCodecLzma2 || ch.filter > kFilterDelta1)
+        if (ch.codec > kCodecLzma2 || ch.filter > kFilterBcjX86)
             return corrupt(L"unknown chunk codec/filter");
         if (ch.offset < kHeaderSize || ch.packed_size > fsize ||
             ch.offset + ch.packed_size > index_off)
@@ -294,12 +296,32 @@ void delta_decode(std::uint8_t* data, std::size_t n) {
     for (std::size_t i = 1; i < n; ++i) data[i] = static_cast<std::uint8_t>(data[i] + data[i - 1]);
 }
 
+// x86 BCJ (E8/E9 call/jump relative-to-absolute) from the vendored LZMA
+// SDK Bra86 converters (already linked for foreign formats). Chunk-local
+// pc=0/state=0 on both sides keeps encode/decode exact inverses.
+extern "C" Byte* z7_BranchConvSt_X86_Enc(Byte* data, SizeT size, UInt32 pc, UInt32* state);
+extern "C" Byte* z7_BranchConvSt_X86_Dec(Byte* data, SizeT size, UInt32 pc, UInt32* state);
+
+void bcj_encode86(std::vector<std::uint8_t>& d) {
+    if (d.empty()) return;
+    UInt32 state = 0;
+    z7_BranchConvSt_X86_Enc(d.data(), d.size(), 0, &state);
+}
+void bcj_decode86(std::vector<std::uint8_t>& d) {
+    if (d.empty()) return;
+    UInt32 state = 0;
+    z7_BranchConvSt_X86_Dec(d.data(), d.size(), 0, &state);
+}
+
 // ---- codecs -----------------------------------------------------------------
 
 std::vector<std::uint8_t> zstd_compress(const std::vector<std::uint8_t>& in, const ProfileConfig& cfg) {
     std::vector<std::uint8_t> out;
-    ZSTD_CCtx* cctx = ZSTD_createCCtx();
+    // One CCtx per worker thread, reused: creation at high levels is
+    // level-priced and repeated per chunk dominated small-chunk paths.
+    thread_local ZSTD_CCtx* cctx = ZSTD_createCCtx();
     if (!cctx) return out;
+    ZSTD_CCtx_reset(cctx, ZSTD_reset_session_only);
     ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, cfg.zstd_level);
     if (cfg.zstd_window_bytes > 0) {
         unsigned wl = 10;
@@ -310,7 +332,6 @@ std::vector<std::uint8_t> zstd_compress(const std::vector<std::uint8_t>& in, con
     const std::size_t cap = ZSTD_compressBound(in.size());
     out.resize(cap);
     const std::size_t r = ZSTD_compress2(cctx, out.data(), cap, in.data(), in.size());
-    ZSTD_freeCCtx(cctx);
     if (ZSTD_isError(r)) return {};
     out.resize(r);
     return out;
@@ -323,38 +344,6 @@ bool zstd_decompress(const std::uint8_t* src, std::size_t src_len, std::uint8_t*
     const std::size_t r = ZSTD_decompressDCtx(dctx, dst, dst_len, src, src_len);
     ZSTD_freeDCtx(dctx);
     return !ZSTD_isError(r) && r == dst_len;
-}
-
-// In-memory LZMA2 streams for the SDK encoder.
-struct MemInStream {
-    ISeqInStream vt;
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-    std::size_t pos = 0;
-};
-SRes mem_in_read(ISeqInStreamPtr p, void* buf, SizeT* size) {
-    auto* s = static_cast<MemInStream*>(const_cast<void*>(reinterpret_cast<const void*>(p)));
-    const std::size_t want = *size;
-    const std::size_t avail = s->pos < s->size ? s->size - s->pos : 0;
-    const std::size_t take = std::min(want, avail);
-    if (take > 0) std::memcpy(buf, s->data + s->pos, take);
-    s->pos += take;
-    *size = take;
-    return SZ_OK;
-}
-struct MemOutStream {
-    ISeqOutStream vt;
-    std::vector<std::uint8_t>* out = nullptr;
-};
-SizeT mem_out_write(ISeqOutStreamPtr p, const void* buf, SizeT size) {
-    auto* s = static_cast<MemOutStream*>(const_cast<void*>(reinterpret_cast<const void*>(p)));
-    try {
-        const auto* b = static_cast<const std::uint8_t*>(buf);
-        s->out->insert(s->out->end(), b, b + size);
-    } catch (...) {
-        return 0;
-    }
-    return size;
 }
 
 // Cap concurrent LZMA2 encoders by the profile memory budget
@@ -379,56 +368,41 @@ struct LzmaGate {
     }
 };
 
+// LZMA2 encode via FAST-LZMA2 (vendored, BSD-3): multithreaded radix
+// match finder, standard LZMA2 chunk stream out (SDK Lzma2Dec reads it
+// unchanged — verified). Built with NO_XXHASH + omitProperties so the
+// stream starts directly with chunk headers; we prepend the dict prop
+// byte ourselves, keeping the packed framing (prop || chunks) identical
+// to the old SDK-encoder output.
 std::vector<std::uint8_t> lzma2_compress(const std::vector<std::uint8_t>& in,
                                          const ProfileConfig& cfg, unsigned dict_override) {
-    std::vector<std::uint8_t> body;
-    CLzma2EncHandle enc = Lzma2Enc_Create(&g_Alloc, &g_BigAlloc);
-    if (!enc) return body;
-    CLzma2EncProps props{};
-    Lzma2EncProps_Init(&props);
-    props.lzmaProps.level = std::clamp(cfg.lzma_preset, 0, 9);
+    std::vector<std::uint8_t> packed;
+    const int level = cfg.fl2_level ? cfg.fl2_level : (cfg.lzma_extreme ? 10 : 8);
+    unsigned hw = std::thread::hardware_concurrency();
+    if (hw == 0) hw = 4;
+    unsigned threads = cfg.fl2_threads ? cfg.fl2_threads : std::max(1u, hw / 2);
+    threads = std::max(1u, std::min(threads, hw));
+    FL2_CCtx* cctx = FL2_createCCtxMt(threads);
+    if (!cctx) return packed;
+    FL2_CCtx_setParameter(cctx, FL2_p_omitProperties, 1);
+    FL2_CCtx_setParameter(cctx, FL2_p_compressionLevel, static_cast<size_t>(level));
+    if (cfg.fl2_high)
+        FL2_CCtx_setParameter(cctx, FL2_p_highCompression, 1);
     std::uint64_t dict = cfg.lzma_dict_bytes ? cfg.lzma_dict_bytes : (1ull << 24);
     if (dict_override > 0) dict = dict_override;
-    dict = std::clamp<std::uint64_t>(dict, 1ull << 12, 1ull << 27);
-    props.lzmaProps.dictSize = static_cast<UInt32>(dict);
-    props.lzmaProps.lc = 3;
-    props.lzmaProps.lp = 0;
-    props.lzmaProps.pb = 2;
-    props.lzmaProps.algo = 1;
-    props.lzmaProps.fb = cfg.lzma_nice_len ? static_cast<int>(std::clamp<std::uint32_t>(
-                                                cfg.lzma_nice_len, 5, 273))
-                                           : (cfg.lzma_extreme ? 273 : 64);
-    props.lzmaProps.btMode = 1;
-    props.lzmaProps.numThreads = 1;
-    props.lzmaProps.writeEndMark = 0;
-    props.lzmaProps.reduceSize = in.size();
-    props.blockSize = in.size();
-    props.numBlockThreads_Reduced = 1;
-    props.numBlockThreads_Max = 1;
-    props.numTotalThreads = 1;
-    if (Lzma2Enc_SetProps(enc, &props) != SZ_OK) {
-        Lzma2Enc_Destroy(enc);
-        return body;
-    }
-    const Byte prop = Lzma2Enc_WriteProperties(enc);
-    Lzma2Enc_SetDataSize(enc, in.size());
-    MemInStream in_s{};
-    in_s.vt.Read = &mem_in_read;
-    in_s.data = in.data();
-    in_s.size = in.size();
-    MemOutStream out_s{};
-    out_s.vt.Write = &mem_out_write;
-    out_s.out = &body;
-    body.reserve(in.size() + 4096);
-    const SRes r = Lzma2Enc_Encode2(enc, reinterpret_cast<ISeqOutStreamPtr>(&out_s), nullptr,
-                                    nullptr, reinterpret_cast<ISeqInStreamPtr>(&in_s), nullptr, 0,
-                                    nullptr);
-    Lzma2Enc_Destroy(enc);
-    if (r != SZ_OK || body.empty()) return {};
-    std::vector<std::uint8_t> packed;
-    packed.reserve(body.size() + 1);
-    packed.push_back(prop);
-    packed.insert(packed.end(), body.begin(), body.end());
+    dict = std::clamp<std::uint64_t>(dict, 1ull << 12, 1ull << 30);
+    FL2_CCtx_setParameter(cctx, FL2_p_dictionarySize, static_cast<size_t>(dict));
+    const unsigned char prop = FL2_getCCtxDictProp(cctx);
+    const std::size_t cap = FL2_compressBound(in.size());
+    packed.resize(cap + 1);
+    packed[0] = prop;
+    // Level 0: keep the parameters set above (a positive level would
+    // re-apply the preset table and discard dict/highCompression).
+    const std::size_t r = FL2_compressCCtx(cctx, packed.data() + 1, cap, in.data(),
+                                           in.size(), 0);
+    FL2_freeCCtx(cctx);
+    if (FL2_isError(r)) return {};
+    packed.resize(r + 1);
     return packed;
 }
 
@@ -449,11 +423,11 @@ struct ChunkResult {
     std::vector<std::uint8_t> packed;
 };
 
-// Adaptive per-chunk encode: store heuristically-incompressible chunks,
-// otherwise zstd; if the profile allows LZMA2 and the chunk is large
-// enough, also try LZMA2 and keep it only when it beats zstd by at
-// least lzma_min_gain. Delta pre-filter for AudioSamples when allowed.
-// BCJ-x86 requests from choose_block are intentionally not applied (v1).
+// Per-chunk encode, fixed codec by profile class (no trial races):
+// Maximum/Ultra encode LZMA2-class chunks directly with FAST-LZMA2;
+// Fast/Default and sub-1 MiB chunks use zstd. Delta pre-filter for
+// AudioSamples and BCJ-x86 for Executable-dominant chunks when the
+// profile allows them (both chunk-local and reversed on decode).
 ChunkResult encode_chunk(const std::vector<std::uint8_t>& payload, ContentClass dominant,
                          const ProfileConfig& cfg, bool exe_magic, LzmaGate& gate) {
     ChunkResult res;
@@ -479,6 +453,26 @@ ChunkResult encode_chunk(const std::vector<std::uint8_t>& payload, ContentClass 
         delta_encode(transformed.data(), transformed.size());
         res.filter = kFilterDelta1;
     }
+    if (decision.apply_bcj_x86 && cfg.allow_bcj_x86 && res.filter == kFilterNone &&
+        transformed.size() >= 64) {
+        bcj_encode86(transformed);
+        res.filter = kFilterBcjX86;
+    }
+    // Fixed codec by profile class: Maximum/Ultra encode LZMA2-class
+    // chunks directly with FAST-LZMA2 (no serial trial races). Small
+    // chunks and Fast/Default stay on the zstd path below.
+    if (cfg.allow_lzma && payload.size() >= cfg.min_chunk_for_lzma &&
+        dominant != ContentClass::AlreadyCompressed) {
+        gate.acquire();
+        std::vector<std::uint8_t> fl2 = lzma2_compress(transformed, cfg, 0);
+        gate.release();
+        if (!fl2.empty() && fl2.size() < transformed.size()) {
+            res.codec = kCodecLzma2;
+            res.packed = std::move(fl2);
+            return res;
+        }
+        // FL2 failed or did not shrink: fall through to zstd/store.
+    }
     std::vector<std::uint8_t> zstd = zstd_compress(transformed, cfg);
     if (!zstd.empty() && zstd.size() < transformed.size()) {
         res.codec = kCodecZstd;
@@ -489,43 +483,6 @@ ChunkResult encode_chunk(const std::vector<std::uint8_t>& payload, ContentClass 
         res.packed = transformed;
         res.filter = res.filter;  // stored delta still reversed on read
         return res;
-    }
-    if (cfg.allow_lzma && payload.size() >= cfg.min_chunk_for_lzma &&
-        dominant != ContentClass::AlreadyCompressed) {
-        // Sample gate (cold-bench tuned): a full LZMA2 encode costs ~3x a
-        // zstd-19 encode on chunks where LZMA2 never wins. Only pay it when
-        // LZMA2 already beats zstd on the head sample; the full-size keep
-        // rule (lzma_min_gain) below is unchanged.
-        bool try_lzma = true;
-        if (transformed.size() > sample_n && sample_n >= 64 * 1024) {
-            std::vector<std::uint8_t> sample(transformed.begin(),
-                                             transformed.begin() + sample_n);
-            std::vector<std::uint8_t> zstd_sample = zstd_compress(sample, cfg);
-            gate.acquire();
-            std::vector<std::uint8_t> lzma_sample = lzma2_compress(sample, cfg, 0);
-            gate.release();
-            if (!zstd_sample.empty() && !lzma_sample.empty() &&
-                static_cast<double>(lzma_sample.size()) >=
-                    static_cast<double>(zstd_sample.size()) * (1.0 - cfg.lzma_min_gain)) {
-                try_lzma = false;
-            }
-        }
-        if (try_lzma) {
-        gate.acquire();
-        // Dictionary larger than the payload wastes memory; SDK reduces
-        // it via reduceSize, but cap explicitly for the gate estimate.
-        std::vector<std::uint8_t> lzma =
-            lzma2_compress(transformed, cfg, 0);
-        gate.release();
-        if (!lzma.empty()) {
-            const double zstd_size = static_cast<double>(res.packed.size());
-            const double limit = zstd_size * (1.0 - cfg.lzma_min_gain);
-            if (static_cast<double>(lzma.size()) < limit) {
-                res.codec = kCodecLzma2;
-                res.packed = std::move(lzma);
-            }
-        }
-        }  // if (try_lzma)
     }
     return res;
 }
@@ -547,6 +504,7 @@ bool decode_chunk(const StoredChunk& ch, const std::uint8_t* packed, std::size_t
     }
     if (!ok) return false;
     if (ch.filter == kFilterDelta1 && out.size() > 1) delta_decode(out.data(), out.size());
+    if (ch.filter == kFilterBcjX86) bcj_decode86(out);
     return true;
 }
 
@@ -642,14 +600,16 @@ bool lcp_compress(const std::vector<std::wstring>& inputs, const JobOptions& opt
     if (!plat::write_all(out, header.buf.data(), header.buf.size()))
         return fail_cleanup(L"write failed: " + opts.archive_path);
 
-    // LZMA concurrency gate from the profile memory budget.
+    // FAST-LZMA2 job gate: concurrent FL2 jobs = workers / threads-per-job
+    // (each job's internal threads share one match finder, so total
+    // hardware threads stay bounded; memory scales with job count).
     LzmaGate gate;
     {
-        std::uint64_t dict = cfg.lzma_dict_bytes ? cfg.lzma_dict_bytes : (1ull << 24);
-        std::uint64_t per_worker = dict * 10 + 64ull * 1024 * 1024;
-        unsigned lim = cfg.lzma_memory_budget_bytes / static_cast<unsigned>(per_worker);
-        gate.limit = std::max(1u, std::min(lim ? lim : 1u, workers));
-        if (cfg.lzma_memory_budget_bytes == 0) gate.limit = 1;
+        unsigned per_job = cfg.fl2_threads ? cfg.fl2_threads
+                                           : std::max(1u, workers / 2);
+        per_job = std::max(1u, per_job);
+        gate.limit = std::max(1u, workers / per_job);
+        if (!cfg.allow_lzma) gate.limit = 1;
     }
 
     // Bounded in-flight slots (backpressure between producer/workers/writer).

@@ -88,6 +88,17 @@ foreach ($s in @("x86\cpu_features.c")) {
     Add-Job (Join-Path $objDir ("dl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
         (Join-Path $root "third_party\libdeflate\lib\$s") $dlflags $false ""
 }
+# ---- FAST-LZMA2 (third_party\fast-lzma2, encoder path for .lcp) ----
+# NO_XXHASH: FL2's bundled xxhash is excluded; its hash-bit stream prop
+# would make output unreadable by the SDK decoder (see container.cpp).
+$flflags = $cflags + @("-DNO_XXHASH", "-Ithird_party\fast-lzma2")
+foreach ($s in @("dict_buffer.c", "fl2_common.c", "fl2_compress.c", "fl2_decompress.c",
+                 "fl2_pool.c", "fl2_threading.c", "lzma2_dec.c", "lzma2_enc.c",
+                 "radix_bitpack.c", "radix_mf.c", "radix_struct.c", "range_enc.c",
+                 "util.c")) {
+    Add-Job (Join-Path $objDir ("fl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
+        (Join-Path $root "third_party\fast-lzma2\$s") $flflags $false ""
+}
 # ---- Brotli 1.1.0 (third_party\brotli\c: common + dec + enc) ----
 $brflags = $cflags + @("-Ithird_party\brotli\c\include")
 foreach ($d in @("common", "dec", "enc")) {
