@@ -228,13 +228,17 @@ if (Test-Path "$archDir\corpus.tar") {
 $arc = "$archDir\corpus.rar"
 $code = Run-Tool $rarExe @("a", "-r", "-m3", $arc, "$src\*") "mk-rar"
 if (($code -eq 0) -and (Test-Path $arc)) { Test-Archive "rar" $arc $corpusHash } else { Verdict "rar" "SKIP" "WinRAR create failed" }
-$ddf = "$work\corpus.ddf"; $cabDir = "$archDir\cab-directive"; New-Item -ItemType Directory -Force $cabDir | Out-Null
-"`.Set CabinetNameTemplate=$archDir\corpus.cab" | Set-Content $ddf
-"`.Set DiskDirectoryTemplate=$cabDir" | Add-Content $ddf
-".Set CabinetNameTemplate=corpus.cab" | Add-Content $ddf
-foreach ($f in $srcFiles) { "`"$f`"" | Add-Content $ddf }
+$ddf = "$work\corpus.ddf"
+# Single-cabinet MSZIP fixture from ONE corpus file: makecab spans the
+# full 60-file corpus into a multi-cabinet set (per-disk overwrites with
+# a bare template), and spanned CAB reading is documented unsupported.
+# The full-corpus cab roundtrip is covered by the w-cab self-write row.
+"`.Set CabinetNameTemplate=corpus.cab" | Set-Content $ddf
+"`.Set DiskDirectoryTemplate=$archDir" | Add-Content $ddf
+".Set CompressionType=MSZIP" | Add-Content $ddf
+"`"$singleDir\$($largestDoc.Name)`"" | Add-Content $ddf
 $code = Run-Tool "$env:SystemRoot\System32\makecab.exe" @("/f", $ddf) "mk-cab"
-if (($code -eq 0) -and (Test-Path "$cabDir\corpus.cab")) { Test-Archive "cab" "$cabDir\corpus.cab" $corpusHash } else { Verdict "cab" "SKIP" "makecab failed" }
+if (($code -eq 0) -and (Test-Path "$archDir\corpus.cab")) { Test-Archive "cab" "$archDir\corpus.cab" $singleExpect } else { Verdict "cab" "SKIP" "makecab failed (see mk-cab.log)" }
 $arc = "$archDir\corpus.iso"
 $code = Run-Tool "$env:SystemRoot\System32\tar.exe" @("--format", "iso9660", "-cf", $arc, "-C", $src, ".") "mk-iso"
 if (($code -eq 0) -and (Test-Path $arc)) { Test-Archive "iso" $arc $corpusHash } else { Verdict "iso" "SKIP" "bsdtar iso failed" }
@@ -248,6 +252,57 @@ Verdict "tz" "SKIP" "no tz (.tar.Z) creator on this machine"
 Verdict "z" "SKIP" "no .Z creator on this machine"
 Verdict "lzh" "SKIP" "no LZH creator on this machine"
 Verdict "lz" "SKIP" "no LZ creator on this machine"
+# ---- 7Z + LZMA-alone external fixtures ----
+$arc = "$archDir\corpus.7z"
+$code = Run-Tool $seven @("a", "-t7z", $arc, "$src\*") "mk-7z"
+if (($code -eq 0) -and (Test-Path $arc)) { Test-Archive "7z" $arc $corpusHash } else { Verdict "7z" "SKIP" "7z create failed" }
+$arcLzma = "$archDir\$($largestDoc.Name).lzma"
+$pyLzma = @"
+import lzma,sys
+src=open(r'$singleDir\$($largestDoc.Name)','rb').read()
+open(r'$arcLzma','wb').write(lzma.compress(src, format=lzma.FORMAT_ALONE, preset=6))
+"@
+$pyLzmaFile = "$work\mk-lzma.py"; $pyLzma | Set-Content $pyLzmaFile -Encoding ASCII
+$code = Run-Tool "python" @($pyLzmaFile) "mk-lzma"
+if (($code -eq 0) -and (Test-Path $arcLzma)) { Test-Archive "lzma" $arcLzma $singleExpect } else { Verdict "lzma" "SKIP" "python FORMAT_ALONE failed (see log)" }
+Verdict "br" "SKIP" "no external .br creator checked in (self-write row below covers it)"
+
+# ---- Self-write rows: app creates, app reads back hash-exact, and an
+# external tool opens the archive where the stock tools support the
+# format (7z t / bsdtar -tf). Rows are prefixed w- / x-.
+function Test-SelfWrite([string]$ext, [string]$archive, [string]$inputPath,
+                        [hashtable]$expectByLeaf, [string]$external) {
+    $code = Run-Tool $cli @("compress", "-P", "Maximum", "-o", $archive, $inputPath) "mk-w-$ext"
+    if (($code -ne 0) -or (-not (Test-Path $archive))) {
+        Verdict "w-$ext" "FAIL" "app compress exit=$code"
+        return
+    }
+    Test-Archive "w-$ext" $archive $expectByLeaf
+    if ($external -eq "7z") {
+        $c2 = Run-Tool $seven @("t", $archive) "wt-$ext"
+        if ($c2 -ne 0) { Verdict "x-$ext" "FAIL" "7z t exit=$c2 on app-written archive" }
+    } elseif ($external -eq "tar") {
+        $c2 = Run-Tool "$env:SystemRoot\System32\tar.exe" @("-tf", $archive) "wt-$ext"
+        if ($c2 -ne 0) { Verdict "x-$ext" "FAIL" "bsdtar -tf exit=$c2 on app-written archive" }
+    }
+}
+Test-SelfWrite "zip"    "$archDir\self.zip"          $src $corpusHash "7z"
+Test-SelfWrite "7z"     "$archDir\self.7z"           $src $corpusHash "7z"
+Test-SelfWrite "cab"    "$archDir\self.cab"          $src $corpusHash "7z"
+Test-SelfWrite "tar"    "$archDir\self.tar"          $src $corpusHash "tar"
+Test-SelfWrite "tar.gz" "$archDir\self.tar.gz"       $src $corpusHash "tar"
+Test-SelfWrite "tar.bz2" "$archDir\self.tar.bz2"     $src $corpusHash "tar"
+Test-SelfWrite "tar.xz" "$archDir\self.tar.xz"       $src $corpusHash "tar"
+Test-SelfWrite "tar.zst" "$archDir\self.tar.zst"     $src $corpusHash "tar"
+Test-SelfWrite "tar.lz4" "$archDir\self.tar.lz4"     $src $corpusHash ""
+Test-SelfWrite "tar.br" "$archDir\self.tar.br"       $src $corpusHash ""
+$selfSingleExpect = @{ $("self-" + $largestDoc.Name) = $corpusHash[$largestDoc.Name] }
+Test-SelfWrite "gz"     "$archDir\self-$($largestDoc.Name).gz"  $largestDoc.FullName $selfSingleExpect "7z"
+Test-SelfWrite "bz2"    "$archDir\self-$($largestDoc.Name).bz2" $largestDoc.FullName $selfSingleExpect "7z"
+Test-SelfWrite "xz"     "$archDir\self-$($largestDoc.Name).xz"  $largestDoc.FullName $selfSingleExpect "7z"
+Test-SelfWrite "zst"    "$archDir\self-$($largestDoc.Name).zst" $largestDoc.FullName $selfSingleExpect ""
+Test-SelfWrite "lz4"    "$archDir\self-$($largestDoc.Name).lz4" $largestDoc.FullName $selfSingleExpect ""
+Test-SelfWrite "br"     "$archDir\self-$($largestDoc.Name).br"  $largestDoc.FullName $selfSingleExpect ""
 
 $report = "$work\report.txt"
 "MATRIX (LightCompressor corpus: 20 images + 20 music + 20 docs = $($corpusFiles.Count) files)" | Set-Content $report

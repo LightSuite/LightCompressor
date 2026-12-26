@@ -35,6 +35,8 @@ task detail only.
 | `build\lcshellext.dll` | Explorer `IExplorerCommand` cascade (launcher only; see `docs\shell-integration.md`) |
 | `build\LightCompressorSetup.exe` | Self-contained installer/uninstaller; sandbox modes `--unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-shell] [--no-associations] [--no-launch] [--remove-data]`, `--uninstall` |
 | `scripts\test_installer.ps1` | Sandboxed unattended install/uninstall in temp dirs (`TEST_INSTALLER_OK`) |
+| `scripts\bench_zip.ps1` | ZIP benchmark vs 7-Zip/WinRAR: median timings + ratio, SHA256-tree integrity gate per cell (`BENCH_ZIP_OK`) |
+| `scripts\test_zip_chain.ps1` | Diverse-corpus zip→7z→tar.xz→lcp→zipx→zip chain with per-hop SHA256 verification (`ZIP_CHAIN_OK`) |
 | `scripts\release-local.ps1 [-BackupDir <dir>]` | Full build+test, package `dist\LightCompressor-v<version>-win64.zip` + setup + `.sha256` (local only, no GitHub) |
 | `python scripts\make-icon.py` | Regenerate `resources\lightcompressor.ico` + sparse-package PNGs (family style: saturated gradient tile, white glyph, tinted secondary; edits to the icon go here, never hand-edit the .ico) |
 
