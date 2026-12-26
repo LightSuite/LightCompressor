@@ -80,24 +80,23 @@ struct AssocExt {
 };
 
 constexpr AssocExt kAssocExts[] = {
-    {L"LCP", L".lcp", true},   {L"ZIP", L".zip", true},    {L"7Z", L".7z", true},
-    {L"RAR", L".rar", true},   {L"TAR", L".tar", true},    {L"GZ", L".gz", true},
-    {L"BZ2", L".bz2", true},   {L"XZ", L".xz", true},      {L"ZST", L".zst", true},
-    {L"LZ4", L".lz4", true},   {L"CAB", L".cab", true},    {L"Z", L".z", true},
-    {L"LZH", L".lzh", true},   {L"LZ", L".lz", true},      {L"ZIPX", L".zipx", true},
-    {L"001", L".001", true},   {L"ISO", L".iso", false},
-    {L"TGZ", L".tgz", true},   {L"TAR.GZ", L".tar.gz", true},
+    {L"LCP", L".lcp", true},       {L"ZIP", L".zip", true},
+    {L"TAR", L".tar", true},       {L"GZ", L".gz", true},
+    {L"TGZ", L".tgz", true},       {L"TAR.GZ", L".tar.gz", true},
+    {L"ZST", L".zst", true},       {L"TAR.ZST", L".tar.zst", true},
+    {L"LZ4", L".lz4", true},       {L"TAR.LZ4", L".tar.lz4", true},
 };
 constexpr size_t kAssocCount = std::size(kAssocExts);
 
-// Only formats the core actually opens may become the effective default
-// (see shell_settings.cpp): the rest keep their previous default app and
-// only gain the ProgID registration (Open With).
+// Only formats the core actually opens are listed at all (setup +
+// shell_settings mirrors): every entry may become the effective default.
 bool opens_in_lightcompressor(const wchar_t* ext)
 {
     return std::wcscmp(ext, L".lcp") == 0 || std::wcscmp(ext, L".zip") == 0 ||
            std::wcscmp(ext, L".tar") == 0 || std::wcscmp(ext, L".gz") == 0 ||
-           std::wcscmp(ext, L".tgz") == 0 || std::wcscmp(ext, L".tar.gz") == 0;
+           std::wcscmp(ext, L".tgz") == 0 || std::wcscmp(ext, L".tar.gz") == 0 ||
+           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".tar.zst") == 0 ||
+           std::wcscmp(ext, L".lz4") == 0 || std::wcscmp(ext, L".tar.lz4") == 0;
 }
 
 struct InstallChoices {

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Foreign-format interop (ZIP read/write, TAR, GZ) behind one tiny API.
-// Implemented by the formats agent in src/formats/formats.cpp; the core
-// (lc_api) dispatches here by magic sniffing. ZIP writing uses DEFLATE from
-// the vendored zlib (third_party/zlib). 7z/RAR reading via libarchive is a
-// spike inside formats.cpp; if it does not land, those return a clean
-// unsupported-format error — never a crash, never shelling out to 7z.exe.
+// Foreign-format interop (ZIP read/write, TAR, GZ, ZSTD, LZ4 frame) behind
+// one tiny API. Implemented in src/formats/formats.cpp; the core (lc_api)
+// dispatches here by magic sniffing. ZIP writing uses DEFLATE from the
+// vendored zlib; ZSTD uses the vendored zstd streaming decoder; LZ4 frame
+// is an internal decoder (single frame, linked/independent blocks). Kinds
+// only sniffed (bz2, xz, 7z, rar, iso, cab, zipx methods, split volumes)
+// return a clean unsupported-format error — never a crash, never shelling
+// out to 7z.exe. Support truth table: docs/formats-support.md.
 #pragma once
 
 #include <cstdint>

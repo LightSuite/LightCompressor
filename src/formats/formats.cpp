@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../../third_party/zlib/zlib.h"
+#include "../../third_party/zstd/lib/zstd.h"
 
 namespace lc::formats {
 namespace {
@@ -486,6 +487,239 @@ struct GzipSource final : ByteSource {
                 // Need more input on next loop turn; EOF handled above.
                 if (produced > 0) break;
             }
+        }
+        return produced;
+    }
+    bool truncated() const override { return bad; }
+    std::uint64_t underlying_bytes() const override { return consumed; }
+    bool io_error() const override { return bad; }
+};
+
+// ZSTD stream via the vendored zstd decompressor (streaming API).
+struct ZstdSource final : ByteSource {
+    FILE* f = nullptr;
+    ZSTD_DStream* ds = nullptr;
+    bool ended = false;
+    bool bad = false;
+    unsigned char inbuf[131072];
+    std::uint64_t consumed = 0;
+    ZSTD_inBuffer in{nullptr, 0, 0};
+
+    explicit ZstdSource(FILE* file) : f(file) {
+        ds = ZSTD_createDStream();
+        if (!ds || ZSTD_isError(ZSTD_initDStream(ds))) bad = true;
+    }
+    ~ZstdSource() override {
+        if (ds) ZSTD_freeDStream(ds);
+    }
+    size_t read(void* buf, size_t n) override {
+        if (bad || ended || !ds) return 0;
+        unsigned char* out = static_cast<unsigned char*>(buf);
+        size_t produced = 0;
+        while (produced < n) {
+            if (in.pos >= in.size) {
+                const size_t got = std::fread(inbuf, 1, sizeof(inbuf), f);
+                consumed += got;
+                if (got == 0) {  // EOF: flush once; clean only if frame ended
+                    ZSTD_outBuffer ob{out + produced, n - produced, 0};
+                    const size_t rc = ZSTD_decompressStream(ds, &ob, &in);
+                    produced += ob.pos;
+                    if (!ZSTD_isError(rc) && rc == 0)
+                        ended = true;
+                    else
+                        bad = true;
+                    break;
+                }
+                in.src = inbuf;
+                in.size = got;
+                in.pos = 0;
+            }
+            ZSTD_outBuffer ob{out + produced, n - produced, 0};
+            const size_t rc = ZSTD_decompressStream(ds, &ob, &in);
+            produced += ob.pos;
+            if (ZSTD_isError(rc)) { bad = true; break; }
+            if (rc == 0) {  // frame fully decoded; another frame may follow
+                if (in.pos < in.size)
+                    continue;
+                const size_t peek = std::fread(inbuf, 1, 1, f);
+                consumed += peek;
+                if (peek == 1) {
+                    in.src = inbuf;
+                    in.size = 1;
+                    in.pos = 0;
+                    continue;
+                }
+                ended = true;
+                break;
+            }
+        }
+        return produced;
+    }
+    bool truncated() const override { return bad; }
+    std::uint64_t underlying_bytes() const override { return consumed; }
+    bool io_error() const override { return bad; }
+};
+
+// LZ4 frame stream (single frame per file): header, blocks (compressed or
+// raw), optional per-block/content xxhash checksums skipped. Linked blocks
+// may reference the previous 64 KiB via a ring buffer.
+struct Lz4Source final : ByteSource {
+    FILE* f = nullptr;
+    bool bad = false;
+    bool ended = false;
+    bool header_done = false;
+    bool linked = true;
+    bool block_checksum = false;
+    bool content_checksum = false;
+    std::uint32_t block_max = 65536;
+    std::vector<unsigned char> block_out;
+    size_t block_pos = 0;
+    std::vector<unsigned char> ring = std::vector<unsigned char>(65536, 0);
+    std::uint64_t hist = 0;  // bytes emitted into ring since frame start
+    std::uint64_t consumed = 0;
+
+    explicit Lz4Source(FILE* file) : f(file) {}
+    bool read_exact(unsigned char* dst, size_t n) {
+        size_t got = 0;
+        while (got < n) {
+            const size_t r = std::fread(dst + got, 1, n - got, f);
+            consumed += r;
+            if (r == 0) { bad = true; return false; }
+            got += r;
+        }
+        return true;
+    }
+    static std::uint32_t le32(const unsigned char* p) {
+        return static_cast<std::uint32_t>(p[0]) |
+               (static_cast<std::uint32_t>(p[1]) << 8) |
+               (static_cast<std::uint32_t>(p[2]) << 16) |
+               (static_cast<std::uint32_t>(p[3]) << 24);
+    }
+    bool parse_header() {
+        unsigned char magic[4];
+        if (!read_exact(magic, 4)) return false;
+        if (!(magic[0] == 0x04 && magic[1] == 0x22 && magic[2] == 0x4D &&
+              magic[3] == 0x18)) {
+            bad = true;
+            return false;
+        }
+        unsigned char flg = 0, bd = 0;
+        if (!read_exact(&flg, 1) || !read_exact(&bd, 1)) return false;
+        if ((flg >> 6) != 1) { bad = true; return false; }  // version 01
+        linked = (flg & 0x20) == 0;
+        block_checksum = (flg & 0x10) != 0;
+        content_checksum = (flg & 0x04) != 0;
+        const int bdlog = (bd >> 4) & 7;
+        block_max = bdlog >= 4 ? (1u << (10 + 2 * bdlog)) : 65536u;
+        unsigned char tmp[8];
+        if ((flg & 0x08) && !read_exact(tmp, 8)) return false;  // content size
+        if ((flg & 0x01) && !read_exact(tmp, 4)) return false;  // dict id
+        unsigned char hc = 0;
+        if (!read_exact(&hc, 1)) return false;  // header checksum (not verified)
+        header_done = true;
+        return true;
+    }
+    bool decompress_block(const unsigned char* src, size_t src_size) {
+        block_out.clear();
+        if (!linked) hist = 0;
+        const unsigned char* sp = src;
+        const unsigned char* const send = src + src_size;
+        auto emit = [&](unsigned char b) {
+            block_out.push_back(b);
+            ring[static_cast<size_t>(hist & 0xFFFF)] = b;
+            ++hist;
+        };
+        while (sp < send) {
+            const unsigned token = *sp++;
+            size_t litlen = token >> 4;
+            if (litlen == 15) {
+                unsigned b = 0;
+                do {
+                    if (sp >= send) { bad = true; return false; }
+                    b = *sp++;
+                    litlen += b;
+                } while (b == 255);
+            }
+            if (litlen > static_cast<size_t>(send - sp) ||
+                block_out.size() + litlen > block_max) {
+                bad = true;
+                return false;
+            }
+            for (size_t i = 0; i < litlen; ++i) emit(*sp++);
+            if (sp >= send) break;  // last literals, no match
+            if (send - sp < 2) { bad = true; return false; }
+            const size_t offset = sp[0] | (sp[1] << 8);
+            sp += 2;
+            if (offset == 0) { bad = true; return false; }
+            size_t matchlen = token & 0xF;
+            if (matchlen == 15) {
+                unsigned b = 0;
+                do {
+                    if (sp >= send) { bad = true; return false; }
+                    b = *sp++;
+                    matchlen += b;
+                } while (b == 255);
+            }
+            matchlen += 4;
+            const std::uint64_t avail = linked ? hist : block_out.size();
+            if (offset > avail) { bad = true; return false; }
+            for (size_t i = 0; i < matchlen; ++i) {
+                const unsigned char b =
+                    ring[static_cast<size_t>((hist - offset) & 0xFFFF)];
+                emit(b);
+                if (block_out.size() > block_max) { bad = true; return false; }
+            }
+        }
+        block_pos = 0;
+        return true;
+    }
+    bool next_block() {
+        unsigned char szb[4];
+        if (!read_exact(szb, 4)) return false;
+        std::uint32_t sz = le32(szb);
+        if (sz == 0) {  // end mark
+            if (content_checksum) {
+                unsigned char tmp[4];
+                if (!read_exact(tmp, 4)) return false;
+            }
+            ended = true;
+            return false;
+        }
+        const bool raw = (sz & 0x80000000u) != 0;
+        sz &= 0x7FFFFFFFu;
+        std::vector<unsigned char> data(sz);
+        if (sz > 0 && !read_exact(data.data(), sz)) return false;
+        if (block_checksum) {
+            unsigned char tmp[4];
+            if (!read_exact(tmp, 4)) return false;
+        }
+        if (raw) {
+            block_out = std::move(data);
+            if (!linked) hist = 0;
+            for (unsigned char b : block_out) {
+                ring[static_cast<size_t>(hist & 0xFFFF)] = b;
+                ++hist;
+            }
+            block_pos = 0;
+            return true;
+        }
+        return decompress_block(data.data(), data.size());
+    }
+    size_t read(void* buf, size_t n) override {
+        if (bad || ended) return 0;
+        if (!header_done && !parse_header()) return 0;
+        unsigned char* out = static_cast<unsigned char*>(buf);
+        size_t produced = 0;
+        while (produced < n) {
+            if (block_pos >= block_out.size()) {
+                if (!next_block()) break;
+                if (block_out.empty()) continue;
+            }
+            const size_t take =
+                std::min(n - produced, block_out.size() - block_pos);
+            std::memcpy(out + produced, block_out.data() + block_pos, take);
+            block_pos += take;
+            produced += take;
         }
         return produced;
     }
@@ -1100,10 +1334,13 @@ bool tar_process(ByteSource& src, int mode, const fs::path& dest_dir,
         } else if (mode == 1 && is_dir && take_entry) {
             std::wstring clean;
             if (!safe_relative(name_wide, clean)) {
-                error = L"Unsafe entry path in archive: " + name_wide;
-                return false;
-            }
-            if (!ensure_dir_tree(dest_dir / fs::path(clean))) {
+                // "." / "./" entries name the destination itself (bsdtar
+                // emits them for `tar -C dir .`): skip, never an error.
+                if (norm_entry_name_w(name_wide) != L".") {
+                    error = L"Unsafe entry path in archive: " + name_wide;
+                    return false;
+                }
+            } else if (!ensure_dir_tree(dest_dir / fs::path(clean))) {
                 error = L"Cannot create directory: " + name_wide;
                 return false;
             }
@@ -1273,16 +1510,19 @@ bool gzip_looks_like_tar(const std::wstring& archive) {
     return tar;
 }
 
-bool gzip_process(const std::wstring& archive, int mode,
-                  const fs::path& dest_dir,
-                  std::vector<ArchiveEntryInfo>* entries,
-                  const ProgressFn& progress, std::wstring& error,
-                  const std::set<std::wstring>* selected = nullptr,
-                  std::uint64_t selected_total = 0) {
+template <typename SrcT>
+bool stream_process_impl(const std::wstring& archive, int mode,
+                         const fs::path& dest_dir,
+                         std::vector<ArchiveEntryInfo>* entries,
+                         const ProgressFn& progress, std::wstring& error,
+                         const std::set<std::wstring>* selected,
+                         std::uint64_t selected_total,
+                         const std::wstring& single_name,
+                         const wchar_t* corrupt_msg) {
     FILE* f = open_read(archive);
     if (!f) { error = L"Cannot open archive: " + archive; return false; }
     std::uint64_t fsize = file_size_of(archive);
-    std::unique_ptr<GzipSource> gz = std::make_unique<GzipSource>(f);
+    std::unique_ptr<SrcT> gz = std::make_unique<SrcT>(f);
     unsigned char first[512];
     size_t got_first = 0;
     while (got_first < sizeof(first)) {
@@ -1301,7 +1541,7 @@ bool gzip_process(const std::wstring& archive, int mode,
         return ok;
     }
     // Single-file gzip.
-    std::wstring name = gzip_member_name(archive);
+    std::wstring name = single_name.empty() ? gzip_member_name(archive) : single_name;
     if (name.empty()) name = L"extracted";
     if (mode == 0 && entries) {
         ArchiveEntryInfo info;
@@ -1374,7 +1614,7 @@ bool gzip_process(const std::wstring& archive, int mode,
     }
     if (gz_bad) {
         if (!out_path.empty()) { std::error_code ec; fs::remove(out_path, ec); }
-        error = L"Corrupt or truncated GZIP stream.";
+        error = corrupt_msg;
         return false;
     }
     if (mode == 0 && entries && !entries->empty())
@@ -1382,6 +1622,73 @@ bool gzip_process(const std::wstring& archive, int mode,
     if (progress)
         report_progress(progress, 1.0, produced, produced, "Extracting", name);
     return true;
+}
+
+std::wstring single_member_name(const std::wstring& archive, const wchar_t* suffix) {
+    fs::path p(archive);
+    std::wstring stem = p.filename().wstring();
+    std::wstring low = lower_copy(stem);
+    const std::wstring suf(suffix);
+    if (low.size() > suf.size() &&
+        low.compare(low.size() - suf.size(), suf.size(), suf) == 0)
+        stem = stem.substr(0, stem.size() - suf.size());
+    if (stem.empty()) stem = L"extracted";
+    return stem;
+}
+
+bool gzip_process(const std::wstring& archive, int mode,
+                  const fs::path& dest_dir,
+                  std::vector<ArchiveEntryInfo>* entries,
+                  const ProgressFn& progress, std::wstring& error,
+                  const std::set<std::wstring>* selected = nullptr,
+                  std::uint64_t selected_total = 0) {
+    return stream_process_impl<GzipSource>(archive, mode, dest_dir, entries,
+                                           progress, error, selected,
+                                           selected_total, L"",
+                                           L"Corrupt or truncated GZIP stream.");
+}
+
+bool zst_process(const std::wstring& archive, int mode,
+                 const fs::path& dest_dir,
+                 std::vector<ArchiveEntryInfo>* entries,
+                 const ProgressFn& progress, std::wstring& error,
+                 const std::set<std::wstring>* selected = nullptr,
+                 std::uint64_t selected_total = 0) {
+    return stream_process_impl<ZstdSource>(archive, mode, dest_dir, entries,
+                                           progress, error, selected,
+                                           selected_total,
+                                           single_member_name(archive, L".zst"),
+                                           L"Corrupt or truncated ZSTD stream.");
+}
+
+bool lz4_process_file(const std::wstring& archive, int mode,
+                      const fs::path& dest_dir,
+                      std::vector<ArchiveEntryInfo>* entries,
+                      const ProgressFn& progress, std::wstring& error,
+                      const std::set<std::wstring>* selected = nullptr,
+                      std::uint64_t selected_total = 0) {
+    return stream_process_impl<Lz4Source>(archive, mode, dest_dir, entries,
+                                          progress, error, selected,
+                                          selected_total,
+                                          single_member_name(archive, L".lz4"),
+                                          L"Corrupt or truncated LZ4 stream.");
+}
+
+template <typename SrcT>
+bool stream_looks_like_tar(const std::wstring& archive) {
+    FILE* f = open_read(archive);
+    if (!f) return false;
+    SrcT src(f);
+    unsigned char first[512];
+    size_t got = 0;
+    while (got < sizeof(first)) {
+        const size_t r = src.read(first + got, sizeof(first) - got);
+        if (r == 0) break;
+        got += r;
+    }
+    const bool tar = got == sizeof(first) && tar_looks_like_header(first);
+    std::fclose(f);
+    return tar;
 }
 
 bool tar_file_process(const std::wstring& archive, int mode,
@@ -1422,6 +1729,9 @@ std::string sniff_format(const std::wstring& path) {
     if (hn >= 4 && head[0] == 0x28 && head[1] == 0xB5 && head[2] == 0x2F &&
         head[3] == 0xFD)
         return "zst";
+    if (hn >= 4 && head[0] == 0x04 && head[1] == 0x22 && head[2] == 0x4D &&
+        head[3] == 0x18)
+        return "lz4";
     if (hn >= 6 && std::memcmp(head, "7z\xBC\xAF\x27\x1C", 6) == 0) return "7z";
     if (hn >= 4 && std::memcmp(head, "Rar!", 4) == 0) return "rar";
 
@@ -1767,13 +2077,21 @@ bool any_list(const std::wstring& archive,
         ProgressFn none;
         return gzip_process(archive, 0, fs::path(), &entries, none, error);
     }
+    if (kind == "zst") {
+        ProgressFn none;
+        return zst_process(archive, 0, fs::path(), &entries, none, error);
+    }
+    if (kind == "lz4") {
+        ProgressFn none;
+        return lz4_process_file(archive, 0, fs::path(), &entries, none, error);
+    }
     if (kind == "tar") {
         ProgressFn none;
         return tar_file_process(archive, 0, fs::path(), &entries, none, error);
     }
     if (!kind.empty()) {
         error = unsupported_error(kind) +
-                L" (only ZIP, TAR and GZIP/TAR.GZ are supported).";
+                L" (only ZIP, TAR, GZIP/TAR.GZ, ZSTD/TAR.ZST and LZ4/TAR.LZ4 are supported).";
         return false;
     }
     error = L"Unknown or unsupported archive format.";
@@ -1834,11 +2152,15 @@ bool any_extract(const std::wstring& archive, const std::wstring& dest_dir,
     }
     if (kind == "gz")
         return gzip_process(archive, 1, dest, nullptr, progress, error);
+    if (kind == "zst")
+        return zst_process(archive, 1, dest, nullptr, progress, error);
+    if (kind == "lz4")
+        return lz4_process_file(archive, 1, dest, nullptr, progress, error);
     if (kind == "tar")
         return tar_file_process(archive, 1, dest, nullptr, progress, error);
     if (!kind.empty()) {
         error = unsupported_error(kind) +
-                L" (only ZIP, TAR and GZIP/TAR.GZ are supported).";
+                L" (only ZIP, TAR, GZIP/TAR.GZ, ZSTD/TAR.ZST and LZ4/TAR.LZ4 are supported).";
         return false;
     }
     error = L"Unknown or unsupported archive format.";
@@ -1917,19 +2239,40 @@ bool any_extract_entries(const std::wstring& archive, const std::wstring& dest_d
             report_progress(progress, 1.0, tot, tot, "Extracting", dest_dir);
         return true;
     }
-    if (kind == "tar" || kind == "gz") {
+    if (kind == "tar" || kind == "gz" || kind == "zst" || kind == "lz4") {
         const bool is_gz = kind == "gz";
-        const bool as_tar = !is_gz || gzip_looks_like_tar(archive);
+        const bool is_zst = kind == "zst";
+        const bool is_lz4 = kind == "lz4";
+        const bool as_tar = kind == "tar" ||
+                            (is_gz && gzip_looks_like_tar(archive)) ||
+                            (is_zst && stream_looks_like_tar<ZstdSource>(archive)) ||
+                            (is_lz4 && stream_looks_like_tar<Lz4Source>(archive));
+        auto process = [&](int mode, std::vector<ArchiveEntryInfo>* out_entries,
+                           const ProgressFn& prog,
+                           const std::set<std::wstring>* sel, std::uint64_t tot) {
+            if (is_gz)
+                return gzip_process(archive, mode, dest, out_entries, prog, error,
+                                    sel, tot);
+            if (is_zst)
+                return zst_process(archive, mode, dest, out_entries, prog, error,
+                                   sel, tot);
+            if (is_lz4)
+                return lz4_process_file(archive, mode, dest, out_entries, prog,
+                                        error, sel, tot);
+            return tar_file_process(archive, mode, dest, out_entries, prog, error,
+                                    sel, tot);
+        };
         std::vector<ArchiveEntryInfo> available;
         ProgressFn none;
         bool listed = as_tar
-                          ? (is_gz ? gzip_process(archive, 0, fs::path(), &available,
-                                                  none, error)
-                                   : tar_file_process(archive, 0, fs::path(),
-                                                      &available, none, error))
+                          ? process(0, &available, none, nullptr, 0)
                           : [&]() {
                                 ArchiveEntryInfo info;
-                                info.name = gzip_member_name(archive);
+                                info.name = is_gz
+                                                ? gzip_member_name(archive)
+                                                : single_member_name(
+                                                      archive, is_zst ? L".zst"
+                                                                      : L".lz4");
                                 info.compressed_size = file_size_of(archive);
                                 available.push_back(std::move(info));
                                 return true;
@@ -1948,18 +2291,15 @@ bool any_extract_entries(const std::wstring& archive, const std::wstring& dest_d
             return false;
         }
         if (!as_tar) {
-            // Single-file gzip: build_selection already required the sole
+            // Single-file stream: build_selection already required the sole
             // name to match the (only) requested entry.
-            return gzip_process(archive, 1, dest, nullptr, progress, error);
+            return process(1, nullptr, progress, nullptr, 0);
         }
-        return is_gz ? gzip_process(archive, 1, dest, nullptr, progress, error,
-                                     &selected, tot)
-                     : tar_file_process(archive, 1, dest, nullptr, progress, error,
-                                        &selected, tot);
+        return process(1, nullptr, progress, &selected, tot);
     }
     if (!kind.empty()) {
         error = unsupported_error(kind) +
-                L" (only ZIP, TAR and GZIP/TAR.GZ are supported).";
+                L" (only ZIP, TAR, GZIP/TAR.GZ, ZSTD/TAR.ZST and LZ4/TAR.LZ4 are supported).";
         return false;
     }
     error = L"Unknown or unsupported archive format.";
@@ -1994,6 +2334,10 @@ bool any_test(const std::wstring& archive, const ProgressFn& progress,
     }
     if (kind == "gz")
         return gzip_process(archive, 2, fs::path(), nullptr, progress, error);
+    if (kind == "zst")
+        return zst_process(archive, 2, fs::path(), nullptr, progress, error);
+    if (kind == "lz4")
+        return lz4_process_file(archive, 2, fs::path(), nullptr, progress, error);
     if (kind == "tar") {
         // Plain tar has no payload checksum; test validates structure,
         // header checksums and that the stream is not truncated.
@@ -2002,7 +2346,7 @@ bool any_test(const std::wstring& archive, const ProgressFn& progress,
     }
     if (!kind.empty()) {
         error = unsupported_error(kind) +
-                L" (only ZIP, TAR and GZIP/TAR.GZ are supported).";
+                L" (only ZIP, TAR, GZIP/TAR.GZ, ZSTD/TAR.ZST and LZ4/TAR.LZ4 are supported).";
         return false;
     }
     error = L"Unknown or unsupported archive format.";
