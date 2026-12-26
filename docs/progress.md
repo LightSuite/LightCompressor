@@ -35,16 +35,16 @@ SHA256-tree-verified before its row was recorded
 
 | Cell | Archive bytes | Ratio | Compress | Integrity |
 |---|---|---|---|---|
-| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 827.7 MiB/s | PASS |
-| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 531.3 MiB/s | PASS |
-| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 100.5 MiB/s | PASS |
-| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 101.5 MiB/s | PASS |
-| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 27.3 MiB/s | PASS |
-| LC lcp Ultra (native) | 40,531,962 | 25.27% | 3.5 MiB/s | PASS |
-| 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 121.1 MiB/s | PASS |
-| 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.7 MiB/s | PASS |
-| 7-Zip 7z -mx=9 (reference) | 38,011,892 | 23.69% | 9.7 MiB/s | PASS |
-| WinRAR rar -m5 (reference) | 42,852,996 | 26.71% | 52.6 MiB/s | PASS |
+| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 826.2 MiB/s | PASS |
+| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 524.6 MiB/s | PASS |
+| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 99.6 MiB/s | PASS |
+| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 100.5 MiB/s | PASS |
+| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 27.4 MiB/s | PASS |
+| LC lcp Ultra (native) | 40,531,962 | 25.27% | 3.7 MiB/s | PASS |
+| 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 121.6 MiB/s | PASS |
+| 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.4 MiB/s | PASS |
+| 7-Zip 7z -mx=9 (reference) | 38,011,892 | 23.69% | 9.8 MiB/s | PASS |
+| WinRAR rar -m5 (reference) | 42,852,996 | 26.71% | 54.3 MiB/s | PASS |
 
 Correction (2026-12-26): earlier WinRAR "zip" rows in this table
 were RAR5 artifacts — `Rar.exe` on this build silently writes RAR

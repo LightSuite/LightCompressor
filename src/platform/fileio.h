@@ -196,6 +196,95 @@ inline bool write_at(const std::wstring& path, std::uint64_t offset, const std::
     return ok && done == len;
 }
 
+// Shared positional handles for hot paths. Opening a file per slice costs
+// a CreateFile+close per chunk slice (and an NTFS metadata flush per
+// write close); one handle per file for the whole operation + positional
+// I/O removes both. Overlapped handles are safe for concurrent
+// positioned operations from many threads; synchronous handles must be
+// used from one thread at a time (or duplicated per thread).
+inline HANDLE open_shared_read(const std::wstring& path, bool overlapped) {
+    return CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, OPEN_EXISTING,
+                       FILE_FLAG_RANDOM_ACCESS |
+                           (overlapped ? FILE_FLAG_OVERLAPPED : 0u),
+                       nullptr);
+}
+
+inline HANDLE open_shared_write_overlapped(const std::wstring& path) {
+    return CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, OPEN_EXISTING,
+                       FILE_FLAG_RANDOM_ACCESS | FILE_FLAG_OVERLAPPED, nullptr);
+}
+
+inline bool read_at_handle(HANDLE h, std::uint64_t offset, std::uint8_t* dst,
+                           std::size_t len, bool overlapped) {
+    if (len == 0) return true;
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    // One event per call: concurrent overlapped ops on a shared handle
+    // must not wait with a NULL event (completions can be misattributed
+    // to the wrong OVERLAPPED when several are outstanding).
+    HANDLE ev = overlapped ? CreateEventW(nullptr, TRUE, FALSE, nullptr)
+                           : nullptr;
+    if (overlapped && ev == nullptr) return false;
+    struct EvGuard {
+        HANDLE h;
+        ~EvGuard() { if (h) CloseHandle(h); }
+    } ev_guard{ev};
+    std::size_t done = 0;
+    while (done < len) {
+        DWORD want = static_cast<DWORD>((len - done) > (1u << 30) ? (1u << 30) : (len - done));
+        DWORD got = 0;
+        bool ok = false;
+        if (overlapped) {
+            ResetEvent(ev);
+            OVERLAPPED ov{};
+            ov.hEvent = ev;
+            ov.Offset = static_cast<DWORD>(offset);
+            ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
+            ok = ReadFile(h, dst + done, want, &got, &ov) != FALSE;
+            if (!ok && GetLastError() == ERROR_IO_PENDING)
+                ok = GetOverlappedResult(h, &ov, &got, TRUE) != FALSE;
+        } else {
+            LARGE_INTEGER off{};
+            off.QuadPart = static_cast<LONGLONG>(offset);
+            ok = SetFilePointerEx(h, off, nullptr, FILE_BEGIN) != FALSE &&
+                 ReadFile(h, dst + done, want, &got, nullptr) != FALSE;
+        }
+        if (!ok || got == 0) return false;
+        done += got;
+        offset += got;
+    }
+    return true;
+}
+
+inline bool write_at_handle(HANDLE h, std::uint64_t offset, const std::uint8_t* src,
+                            std::size_t len) {
+    if (len == 0) return true;
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev) return false;
+    struct EvGuard {
+        HANDLE h;
+        ~EvGuard() { CloseHandle(h); }
+    } ev_guard{ev};
+    std::size_t done = 0;
+    while (done < len) {
+        DWORD want = static_cast<DWORD>((len - done) > (1u << 30) ? (1u << 30) : (len - done));
+        DWORD wrote = 0;
+        ResetEvent(ev);
+        OVERLAPPED ov{};
+        ov.hEvent = ev;
+        ov.Offset = static_cast<DWORD>(offset + done);
+        ov.OffsetHigh = static_cast<DWORD>((offset + done) >> 32);
+        bool ok = WriteFile(h, src + done, want, &wrote, &ov) != FALSE;
+        if (!ok && GetLastError() == ERROR_IO_PENDING)
+            ok = GetOverlappedResult(h, &ov, &wrote, TRUE) != FALSE;
+        if (!ok || wrote == 0) return false;
+        done += wrote;
+    }
+    return true;
+}
+
 inline bool write_all(HANDLE h, const std::uint8_t* src, std::size_t len) {
     std::size_t done = 0;
     while (done < len) {

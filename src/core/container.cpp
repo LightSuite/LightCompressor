@@ -748,6 +748,17 @@ bool lcp_compress(const std::vector<std::wstring>& inputs, const JobOptions& opt
     plat::ThreadPool pool(workers);
     emit_progress("Compressing", entries.empty() ? std::wstring{} : entries[0].stored_rel);
 
+    // Producer handle cache: slices arrive grouped by file, so keep the
+    // current input file open instead of reopening it per slice.
+    struct ProdHandleGuard {
+        HANDLE h = INVALID_HANDLE_VALUE;
+        ~ProdHandleGuard() {
+            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        }
+    };
+    ProdHandleGuard prod;
+    std::size_t prod_file = static_cast<std::size_t>(-1);
+
     for (std::size_t ci = 0; ci < plan.chunks.size() && !failed.load() && !cancelled.load();
          ++ci) {
         const Chunk& chunk = plan.chunks[ci];
@@ -757,8 +768,21 @@ bool lcp_compress(const std::vector<std::wstring>& inputs, const JobOptions& opt
         bool read_ok = true;
         for (const ChunkSlice& sl : chunk.slices) {
             const auto& entry = entries[sl.file_index];
-            if (!plat::read_at(entry.full_path, sl.file_offset, payload.data() + fill,
-                               static_cast<std::size_t>(sl.length))) {
+            if (sl.file_index != prod_file) {
+                if (prod.h != INVALID_HANDLE_VALUE) {
+                    CloseHandle(prod.h);
+                    prod.h = INVALID_HANDLE_VALUE;
+                }
+                prod.h = plat::open_shared_read(entry.full_path, false);
+                if (prod.h == INVALID_HANDLE_VALUE) {
+                    set_error(L"cannot read input file: " + entry.full_path);
+                    read_ok = false;
+                    break;
+                }
+                prod_file = sl.file_index;
+            }
+            if (!plat::read_at_handle(prod.h, sl.file_offset, payload.data() + fill,
+                                      static_cast<std::size_t>(sl.length), false)) {
                 set_error(L"cannot read input file: " + entry.full_path);
                 read_ok = false;
                 break;
@@ -920,11 +944,12 @@ bool prepare_extract_tree(const ArchiveIndex& idx, const std::wstring& dest,
     return true;
 }
 
-bool read_and_decode_chunk(const std::wstring& path, const StoredChunk& ch,
+bool read_and_decode_chunk(HANDLE arc_h, bool overlapped, const StoredChunk& ch,
                            std::vector<std::uint8_t>& out, std::wstring& error) {
     std::vector<std::uint8_t> packed(static_cast<std::size_t>(ch.packed_size));
     if (ch.packed_size > 0 &&
-        !plat::read_at(path, ch.offset, packed.data(), packed.size())) {
+        !plat::read_at_handle(arc_h, ch.offset, packed.data(), packed.size(),
+                              overlapped)) {
         error = L"corrupt archive: cannot read chunk data (archive truncated?)";
         return false;
     }
@@ -981,6 +1006,40 @@ bool lcp_extract_impl(const JobOptions& opts,
     const std::wstring dest = opts.dest_dir.empty() ? L"." : opts.dest_dir;
     if (!prepare_extract_tree(idx, dest, error, selected_ptr)) return false;
 
+    // Persistent positional handles: one overlapped writer per output
+    // file plus one shared overlapped reader for the archive. Workers
+    // write slices at disjoint offsets concurrently without reopening
+    // files per slice (and without an NTFS close per slice).
+    std::vector<HANDLE> out_handles(idx.files.size(), INVALID_HANDLE_VALUE);
+    struct ExtractHandlesGuard {
+        std::vector<HANDLE>* v = nullptr;
+        HANDLE arc = INVALID_HANDLE_VALUE;
+        ~ExtractHandlesGuard() {
+            if (v) {
+                for (HANDLE h : *v)
+                    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+            }
+            if (arc != INVALID_HANDLE_VALUE) CloseHandle(arc);
+        }
+    };
+    ExtractHandlesGuard handles_guard{&out_handles, INVALID_HANDLE_VALUE};
+    for (std::size_t i = 0; i < idx.files.size(); ++i) {
+        if (idx.files[i].is_dir) continue;
+        if (selected_ptr && !selected[i]) continue;
+        const std::wstring target =
+            plat::join_path(dest, plat::slashes_to_back(idx.files[i].name));
+        out_handles[i] = plat::open_shared_write_overlapped(target);
+        if (out_handles[i] == INVALID_HANDLE_VALUE) {
+            error = L"cannot open output file: " + target;
+            return false;
+        }
+    }
+    handles_guard.arc = plat::open_shared_read(opts.archive_path, true);
+    if (handles_guard.arc == INVALID_HANDLE_VALUE) {
+        error = L"cannot open archive: " + opts.archive_path;
+        return false;
+    }
+
     unsigned workers = opts.threads ? opts.threads : std::thread::hardware_concurrency();
     if (workers == 0) workers = 4;
     if (workers > 64) workers = 64;
@@ -1016,7 +1075,7 @@ bool lcp_extract_impl(const JobOptions& opts,
             const StoredChunk& ch = idx.chunks[ci];
             std::vector<std::uint8_t> data;
             std::wstring local_error;
-            if (!read_and_decode_chunk(opts.archive_path, ch, data, local_error)) {
+            if (!read_and_decode_chunk(handles_guard.arc, true, ch, data, local_error)) {
                 {
                     std::lock_guard<std::mutex> lk(err_m);
                     if (job_error.empty()) job_error = local_error;
@@ -1034,8 +1093,9 @@ bool lcp_extract_impl(const JobOptions& opts,
                     const StoredFile& f = idx.files[sl.file_index];
                     const std::wstring target =
                         plat::join_path(dest, plat::slashes_to_back(f.name));
-                    if (!plat::write_at(target, sl.file_offset, data.data() + off,
-                                        static_cast<std::size_t>(sl.length))) {
+                    if (!plat::write_at_handle(out_handles[sl.file_index], sl.file_offset,
+                                               data.data() + off,
+                                               static_cast<std::size_t>(sl.length))) {
                         {
                             std::lock_guard<std::mutex> lk(err_m);
                             if (job_error.empty()) job_error = L"cannot write file: " + target;
@@ -1106,6 +1166,15 @@ bool lcp_list(const JobOptions& opts, std::vector<ArchiveEntryInfo>& entries,
 bool lcp_test(const JobOptions& opts, const ProgressFn& progress, std::wstring& error) {
     ArchiveIndex idx;
     if (!parse_index(opts.archive_path, idx, error)) return false;
+    HANDLE arc_h = plat::open_shared_read(opts.archive_path, false);
+    if (arc_h == INVALID_HANDLE_VALUE) {
+        error = L"cannot open archive: " + opts.archive_path;
+        return false;
+    }
+    struct ArcHandleGuard {
+        HANDLE h;
+        ~ArcHandleGuard() { CloseHandle(h); }
+    } arc_guard{arc_h};
     const std::uint64_t total = idx.total_unpacked;
     std::uint64_t done = 0;
     // Sequential in chunk order so per-file hashes can be verified too.
@@ -1123,7 +1192,7 @@ bool lcp_test(const JobOptions& opts, const ProgressFn& progress, std::wstring& 
     };
     for (const StoredChunk& ch : idx.chunks) {
         std::vector<std::uint8_t> data;
-        if (!read_and_decode_chunk(opts.archive_path, ch, data, error)) {
+        if (!read_and_decode_chunk(arc_h, false, ch, data, error)) {
             cleanup();
             return false;
         }
