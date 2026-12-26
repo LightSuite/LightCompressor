@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse package manifest for the LightCompressor Explorer shell extension.
+  Schema mirrored from the working WinRAR.ShellExtension package on the dev
+  machine (desktop4/desktop5 context-menu elements + comServer registration):
+    CLSID {969644E8-1059-40CD-AB05-3AFE777D855D} (lcshellext.dll)
+  Setup deploys this manifest + Assets\ to the install root
+  (%ProgramFiles%\LightCompressor\) so Executable/Path/Assets are relative
+  to the package (external) location, then Add-AppxPackage -Register.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop7="http://schemas.microsoft.com/appx/manifest/desktop/windows10/7"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  IgnorableNamespaces="uap rescap desktop desktop4 desktop5 desktop6 desktop7 uap10 uap3 com">
+
+  <Identity
+    Name="LightCompressor.ShellExtension"
+    Publisher="CN=Daniel Khadour"
+    Version="0.1.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>LightCompressor Shell Extension</DisplayName>
+    <PublisherDisplayName>Daniel Khadour</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="ShellExtension" Executable="LightCompressor.exe" uap10:TrustLevel="mediumIL" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="LightCompressor"
+        Description="Explorer context menu for LightCompressor"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightcompressorarchive">
+            <uap:DisplayName>LightCompressor Archive</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.lcp</uap:FileType>
+              <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.7z</uap:FileType>
+              <uap:FileType>.rar</uap:FileType>
+              <uap:FileType>.tar</uap:FileType>
+              <uap:FileType>.gz</uap:FileType>
+              <uap:FileType>.bz2</uap:FileType>
+              <uap:FileType>.xz</uap:FileType>
+              <uap:FileType>.zst</uap:FileType>
+              <uap:FileType>.lz4</uap:FileType>
+              <uap:FileType>.cab</uap:FileType>
+              <uap:FileType>.z</uap:FileType>
+              <uap:FileType>.lzh</uap:FileType>
+              <uap:FileType>.lz</uap:FileType>
+              <uap:FileType>.zipx</uap:FileType>
+              <uap:FileType>.001</uap:FileType>
+              <uap:FileType>.iso</uap:FileType>
+            </uap:SupportedFileTypes>
+            <desktop7:ProgId>LightCompressor.Archive</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="LightCompressor">
+              <com:Class Id="969644e8-1059-40cd-ab05-3afe777d855d" Path="lcshellext.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".lcp">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".zip">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".7z">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".rar">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".tar">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".gz">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".bz2">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".xz">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".zst">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".lz4">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".cab">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".iso">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".lzh">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".zipx">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".001">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+</Package>
