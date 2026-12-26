@@ -35,12 +35,12 @@ SHA256-tree-verified before its row was recorded
 
 | Cell | Archive bytes | Ratio | Compress | Integrity |
 |---|---|---|---|---|
-| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 843.2 MiB/s | PASS |
-| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 523.2 MiB/s | PASS |
-| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 101.4 MiB/s | PASS |
-| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 101.6 MiB/s | PASS |
-| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 28.7 MiB/s | PASS |
-| LC lcp Ultra (native, FAST-LZMA2) | 40,750,014 | 25.40% | 21.8 MiB/s | PASS |
+| LC zip Fast (libdeflate 1) | 68,696,382 | 42.82% | 819.5 MiB/s | PASS |
+| LC zip Default (libdeflate 6) | 64,835,634 | 40.41% | 533.9 MiB/s | PASS |
+| LC zip Maximum (libdeflate 12) | 62,971,560 | 39.25% | 98.2 MiB/s | PASS |
+| LC zip Ultra (libdeflate 12) | 62,971,560 | 39.25% | 100.4 MiB/s | PASS |
+| LC zipx Ultra (zstd method 93) | 42,805,331 | 26.68% | 27.5 MiB/s | PASS |
+| LC lcp Ultra (native, FAST-LZMA2) | 40,710,495 | 25.38% | 22.5 MiB/s | PASS |
 | 7-Zip zip -mx=5 | 63,460,330 | 39.56% | 122.9 MiB/s | PASS |
 | 7-Zip zip -mx=9 | 62,913,185 | 39.22% | 14.7 MiB/s | PASS |
 | 7-Zip 7z -mx=9 (reference) | 38,011,892 | 23.69% | 9.6 MiB/s | PASS |
@@ -68,6 +68,19 @@ zstd contexts): lcp Ultra 25.27%@3.7 MiB/s → 25.40%@21.8 MiB/s
 (5.9x faster, acceptance gate ≤25.5% and ≥10 MiB/s met). Persistent
 overlapped IO handles landed the same round; effect within noise
 on this CPU-bound corpus (no regression, integrity unchanged).
+
+Round-3 (same day): delta distance auto-pick by sample entropy
+(format v3; v2 archives still readable), BCJ by dominant class
+(continuation chunks included), Ultra dict 128 MiB/chunk 64 MiB,
+Maximum dict 64/chunk 32. Measured on this corpus: ≈neutral
+(25.40%→25.38%, 21.8→22.5 MiB/s) — kept as principled wins with
+no regression; the remaining gap to 7z-solid is chunk-boundary
+loss + match-finder quality (BCJ2 and solid super-chunks are the
+next levers). External ceiling reference (single timed probes,
+not bench cells): zpaqfranz default config 27.9% in ~1.5 s;
+upstream `-715 -m5` context mixing 23.03% in 188 s — the ratio
+ceiling of this corpus class, at ~100x the cost. The bench now
+carries a presence-guarded zpaqfranz default cell.
 
 ### Multi-drive (same day, `-DataDrive`)
 
@@ -124,10 +137,11 @@ output.
 
 ## Known gaps / next optimization targets
 
-1. Native `.lcp` further tuning: solid-stream mode for very large
-   inputs (long-range matching), delta distance by sample width,
+1. Native `.lcp` further tuning: BCJ2 four-stream filter for
+   Executable chunks, solid super-chunks for very large inputs,
    per-archive dictionaries for many-tiny-files corpora — only with
-   a bench proving the gain first.
+   a bench proving the gain first. (Delta distance auto-pick and
+   class-based BCJ already landed in round 3.)
 2. Spanned multi-cabinet CAB reading; ISO writing; BCJ/Delta
    filters via method-95 XZ entries (research complete, not
    implemented).

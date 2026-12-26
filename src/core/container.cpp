@@ -2,7 +2,7 @@
 // .lcp native container v1 (docs/formats-and-virtual-drive.md section 1).
 //
 // Layout (all integers little-endian, all sizes u64 unless noted):
-//   Header  : "LCPVOL01" u32 version=1, u32 header_size=40, u32 profile_id,
+//   Header  : "LCPVOL01" u32 version=3, u32 header_size=40, u32 profile_id,
 //             u32 flags, u64 reserved, u64 reserved
 //   Chunks  : independent payloads; each is [delta?] -> codec, sizes and
 //             checksums live in the index. No per-chunk on-disk header.
@@ -17,10 +17,11 @@
 //             u32 file_count, u64 chunk_count   (56 bytes total)
 //
 // Codecs per chunk: 0=Store, 1=Zstd, 2=Lzma2 (first packed byte is the
-// LZMA2 properties byte). Filter: 0=none, 1=byte-delta (distance 1,
-// applied before the codec for AudioSamples-dominant chunks when the
-// profile allows it). BCJ-x86 is NOT implemented in v1 (documented
-// skip; block_choose.h may request it, this layer ignores the request).
+// LZMA2 properties byte). Filter: 0=none, 1=byte-delta (distance from
+// the chunk record's u16 field, 1 in v2 archives), 2=BCJ-x86. Delta and
+// BCJ are applied before the codec when the profile/class allows.
+// Format v3 = delta distance plumbed through the formerly-reserved u16;
+// v2 archives remain readable (distance 1).
 //
 // Integrity: per-chunk XXH64 over the original (pre-filter) payload is
 // the gate for extract/test; per-file XXH64 is computed during the
@@ -57,7 +58,7 @@ constexpr char kVolumeMagic[8] = {'L', 'C', 'P', 'V', 'O', 'L', '0', '1'};
 constexpr char kFooterMagic[8] = {'L', 'C', 'P', 'E', 'N', 'D', '0', '1'};
 // v2: per-file modified_unix in the index file table (v1 archives are
 // rejected cleanly as unsupported version).
-constexpr std::uint32_t kFormatVersion = 2;
+constexpr std::uint32_t kFormatVersion = 3;
 constexpr std::size_t kHeaderSize = 40;
 constexpr std::size_t kFooterSize = 56;
 
@@ -139,6 +140,7 @@ struct StoredChunk {
     std::uint64_t unpacked_size = 0;
     std::uint8_t codec = kCodecStore;
     std::uint8_t filter = kFilterNone;
+    std::uint16_t delta_dist = 1;  // distance when filter == kFilterDelta1
     std::uint64_t xxh64 = 0;  // over original payload
     std::vector<ChunkSlice> slices;
 };
@@ -187,7 +189,7 @@ bool parse_index(const std::wstring& path, ArchiveIndex& idx, std::wstring& erro
     Cursor hc{head.data(), head.size(), 8};
     const std::uint32_t version = hc.u32();
     const std::uint32_t hsize = hc.u32();
-    if (!hc.ok || version != kFormatVersion || hsize != kHeaderSize)
+    if (!hc.ok || (version != 2 && version != kFormatVersion) || hsize != kHeaderSize)
         return corrupt(L"unsupported header version");
 
     std::vector<std::uint8_t> foot(kFooterSize);
@@ -202,7 +204,8 @@ bool parse_index(const std::wstring& path, ArchiveIndex& idx, std::wstring& erro
     const std::uint32_t fversion = fc.u32();
     const std::uint32_t footer_files = fc.u32();
     const std::uint64_t footer_chunks = fc.u64();
-    if (!fc.ok || fversion != kFormatVersion) return corrupt(L"unsupported footer version");
+    if (!fc.ok || (fversion != 2 && fversion != kFormatVersion))
+        return corrupt(L"unsupported footer version");
     if (index_off < kHeaderSize || index_len == 0 ||
         index_off + index_len != fsize - kFooterSize)
         return corrupt(L"index bounds out of range (truncated archive?)");
@@ -247,12 +250,21 @@ bool parse_index(const std::wstring& path, ArchiveIndex& idx, std::wstring& erro
         ch.unpacked_size = c.u64();
         ch.codec = c.u8();
         ch.filter = c.u8();
-        (void)c.u16();
+        ch.delta_dist = c.u16();
         ch.xxh64 = c.u64();
         const std::uint32_t slice_count = c.u32();
         if (!c.ok) return corrupt(L"truncated chunk table");
         if (ch.codec > kCodecLzma2 || ch.filter > kFilterBcjX86)
             return corrupt(L"unknown chunk codec/filter");
+        if (version == 2) {
+            ch.delta_dist = 1;  // v2: reserved held no distance (dist-1 only)
+        } else if (ch.filter == kFilterDelta1) {
+            if (ch.delta_dist != 1 && ch.delta_dist != 2 && ch.delta_dist != 3 &&
+                ch.delta_dist != 4 && ch.delta_dist != 8)
+                return corrupt(L"invalid delta distance in chunk record");
+        } else {
+            ch.delta_dist = 1;
+        }
         if (ch.offset < kHeaderSize || ch.packed_size > fsize ||
             ch.offset + ch.packed_size > index_off)
             return corrupt(L"chunk bounds out of range (truncated archive?)");
@@ -289,11 +301,39 @@ bool parse_index(const std::wstring& path, ArchiveIndex& idx, std::wstring& erro
 
 // ---- filters --------------------------------------------------------------
 
-void delta_encode(std::uint8_t* data, std::size_t n) {
-    for (std::size_t i = n; i-- > 1;) data[i] = static_cast<std::uint8_t>(data[i] - data[i - 1]);
+void delta_encode(std::uint8_t* data, std::size_t n, std::size_t dist = 1) {
+    if (dist == 0) dist = 1;
+    for (std::size_t i = n; i-- > dist;)
+        data[i] = static_cast<std::uint8_t>(data[i] - data[i - dist]);
 }
-void delta_decode(std::uint8_t* data, std::size_t n) {
-    for (std::size_t i = 1; i < n; ++i) data[i] = static_cast<std::uint8_t>(data[i] + data[i - 1]);
+void delta_decode(std::uint8_t* data, std::size_t n, std::size_t dist = 1) {
+    if (dist == 0) dist = 1;
+    for (std::size_t i = dist; i < n; ++i)
+        data[i] = static_cast<std::uint8_t>(data[i] + data[i - dist]);
+}
+
+// Pick the delta distance whose transformed sample has the lowest
+// entropy (16-bit stereo PCM wants 4, mono 2, float maybe none).
+// Returns 0 when no distance beats the raw sample by a clear margin.
+int pick_delta_dist(const std::uint8_t* p, std::size_t n) {
+    if (n < 4096) return 1;
+    const double raw_h = shannon_entropy(p, n);
+    std::vector<std::uint8_t> scratch(p, p + n);
+    int best = 1;
+    double best_h = 0.0;
+    bool have_best = false;
+    for (int dist : {1, 2, 3, 4, 8}) {
+        std::copy(p, p + n, scratch.begin());
+        delta_encode(scratch.data(), n, static_cast<std::size_t>(dist));
+        const double h = shannon_entropy(scratch.data(), n);
+        if (!have_best || h < best_h) {
+            best = dist;
+            best_h = h;
+            have_best = true;
+        }
+    }
+    if (best_h >= raw_h - 0.02) return 0;  // delta does not help here
+    return best;
 }
 
 // x86 BCJ (E8/E9 call/jump relative-to-absolute) from the vendored LZMA
@@ -392,6 +432,9 @@ std::vector<std::uint8_t> lzma2_compress(const std::vector<std::uint8_t>& in,
     if (dict_override > 0) dict = dict_override;
     dict = std::clamp<std::uint64_t>(dict, 1ull << 12, 1ull << 30);
     FL2_CCtx_setParameter(cctx, FL2_p_dictionarySize, static_cast<size_t>(dict));
+    // Chunks are independent units (the .lcp index is the reset
+    // boundary); periodic in-stream dict resets only cost ratio here.
+    FL2_CCtx_setParameter(cctx, FL2_p_resetInterval, 0);
     const unsigned char prop = FL2_getCCtxDictProp(cctx);
     const std::size_t cap = FL2_compressBound(in.size());
     packed.resize(cap + 1);
@@ -420,6 +463,7 @@ bool lzma2_decompress(const std::uint8_t* src, std::size_t src_len, std::uint8_t
 struct ChunkResult {
     std::uint8_t codec = kCodecStore;
     std::uint8_t filter = kFilterNone;
+    std::uint16_t delta_dist = 1;
     std::vector<std::uint8_t> packed;
 };
 
@@ -450,13 +494,27 @@ ChunkResult encode_chunk(const std::vector<std::uint8_t>& payload, ContentClass 
     }
     std::vector<std::uint8_t> transformed = payload;
     if (decision.apply_delta && transformed.size() > 1) {
-        delta_encode(transformed.data(), transformed.size());
-        res.filter = kFilterDelta1;
+        const int dist = pick_delta_dist(transformed.data(), sample_n);
+        if (dist > 0) {
+            delta_encode(transformed.data(), transformed.size(),
+                         static_cast<std::size_t>(dist));
+            res.filter = kFilterDelta1;
+            res.delta_dist = static_cast<std::uint16_t>(dist);
+        }
     }
     if (decision.apply_bcj_x86 && cfg.allow_bcj_x86 && res.filter == kFilterNone &&
         transformed.size() >= 64) {
-        bcj_encode86(transformed);
-        res.filter = kFilterBcjX86;
+        // Entropy guard: BCJ must not raise sample entropy (protects
+        // non-code data that merely lands in an Executable chunk).
+        const std::size_t sn =
+            static_cast<std::size_t>(std::min<std::uint64_t>(transformed.size(), sample_n));
+        std::vector<std::uint8_t> probe(transformed.begin(), transformed.begin() + sn);
+        const double before = shannon_entropy(probe.data(), sn);
+        bcj_encode86(probe);
+        if (shannon_entropy(probe.data(), sn) <= before + 0.01) {
+            bcj_encode86(transformed);
+            res.filter = kFilterBcjX86;
+        }
     }
     // Fixed codec by profile class: Maximum/Ultra encode LZMA2-class
     // chunks directly with FAST-LZMA2 (no serial trial races). Small
@@ -503,7 +561,8 @@ bool decode_chunk(const StoredChunk& ch, const std::uint8_t* packed, std::size_t
         ok = lzma2_decompress(packed, packed_len, out.data(), out.size());
     }
     if (!ok) return false;
-    if (ch.filter == kFilterDelta1 && out.size() > 1) delta_decode(out.data(), out.size());
+    if (ch.filter == kFilterDelta1 && out.size() > 1)
+        delta_decode(out.data(), out.size(), ch.delta_dist ? ch.delta_dist : 1);
     if (ch.filter == kFilterBcjX86) bcj_decode86(out);
     return true;
 }
@@ -687,6 +746,7 @@ bool lcp_compress(const std::vector<std::wstring>& inputs, const JobOptions& opt
             sc.unpacked_size = plan.chunks[i].payload_bytes;
             sc.codec = fc.result.codec;
             sc.filter = fc.result.filter;
+            sc.delta_dist = fc.result.delta_dist;
             sc.xxh64 = fc.xxh64;
             sc.slices = plan.chunks[i].slices;
             if (!plat::write_all(out, fc.result.packed.data(), fc.result.packed.size())) {
@@ -821,7 +881,7 @@ bool lcp_compress(const std::vector<std::wstring>& inputs, const JobOptions& opt
         index.u64(ch.unpacked_size);
         index.u8(ch.codec);
         index.u8(ch.filter);
-        index.u16(0);
+        index.u16(ch.delta_dist);
         index.u64(ch.xxh64);
         index.u32(static_cast<std::uint32_t>(ch.slices.size()));
         for (const auto& sl : ch.slices) {

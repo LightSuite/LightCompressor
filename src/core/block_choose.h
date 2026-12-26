@@ -99,7 +99,10 @@ inline BlockDecision choose_block(const ProfileConfig& cfg, ContentClass cls,
 
     const bool filters_ok = cfg.allow_bcj_x86 || cfg.allow_delta;
     (void)filters_ok;
-    if (cfg.allow_bcj_x86 && sample.looks_executable) d.apply_bcj_x86 = true;
+    // BCJ by dominant class (planner-assigned), not by chunk-start magic:
+    // continuation chunks of a split executable have no MZ/ELF header at
+    // their start and previously lost BCJ silently.
+    if (cfg.allow_bcj_x86 && cls == ContentClass::Executable) d.apply_bcj_x86 = true;
     if (cfg.allow_delta && cls == ContentClass::AudioSamples) d.apply_delta = true;
 
     if (cfg.allow_lzma && chunk_payload_bytes >= cfg.min_chunk_for_lzma && !zstd_sample_won) {

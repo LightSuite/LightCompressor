@@ -27,6 +27,7 @@ param(
     [string]$Tier = "medium",
     [int]$Runs = 3,
     [switch]$SkipWinRAR,
+    [switch]$SkipZpaq,
     [switch]$ZipOnly,
     [string]$WorkDir = "",
     [string]$DataDrive = ""
@@ -241,6 +242,31 @@ function Verify-Extract([string]$Archive, [string]$Tag) {
     $dest = "$cellDir\verify-$Tag"
     Remove-Item $dest -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force $dest | Out-Null
+    if ($Archive -like "*.zpaq") {
+        # zpaq journals into the archive; extraction via the producing
+        # tool itself (7-Zip cannot read .zpaq), then the same SHA256
+        # tree compare as the .lcp branch below.
+        $r = Invoke-Timed $zpaqExe @("x", $Archive, "-to", $dest, "-force")
+        if ($r.Code -ne 0) { return @{ Pass = $false; Sec = $r.Sec; Why = "zpaq extract exit $($r.Code)" } }
+        $files = Get-ChildItem $dest -Recurse -File
+        $seenZ = @{}
+        foreach ($f in $files) {
+            $rel = $f.FullName.Substring($dest.Length).TrimStart('\') -replace '\\', '/'
+            $check = $rel
+            $firstSeg = ($rel -split '/')[0]
+            if ($corpusHash.ContainsKey($rel) -eq $false -and $rel.Contains('/')) {
+                $stripped = $rel.Substring($firstSeg.Length + 1)
+                if ($corpusHash.ContainsKey($stripped)) { $check = $stripped }
+            }
+            $seenZ[$check] = $true
+            if (-not $corpusHash.ContainsKey($check)) { return @{ Pass = $false; Sec = $r.Sec; Why = "unexpected file $rel" } }
+            if ((Get-FileHash $f.FullName -Algorithm SHA256).Hash -ne $corpusHash[$check]) { return @{ Pass = $false; Sec = $r.Sec; Why = "hash mismatch $rel" } }
+        }
+        foreach ($k in $corpusHash.Keys) {
+            if (-not $seenZ.ContainsKey($k)) { return @{ Pass = $false; Sec = $r.Sec; Why = "missing $k" } }
+        }
+        return @{ Pass = $true; Sec = $r.Sec; Why = "" }
+    }
     if ($Archive -like "*.lcp") {
         # Native format: 7-Zip cannot read it (by design); verify with the
         # app's own extractor + SHA256 tree compare below.
@@ -339,6 +365,49 @@ if (-not $SkipWinRAR) {
     if (-not $ZipOnly) {
         $cells += @{ Tool = "WinRAR"; Case = "rar -m5 -md256m (reference)"; Make = { param($out) & $rarExe a -ep1 -r -m5 -md256m $out $src }; Ext = "rar" }
     }
+}
+
+# Optional external competitors, presence-guarded (never bundled):
+# zpaqfranz (PeaZip's bundled zpaq; ratio-ceiling reference), NanaZip
+# (modern 7-Zip fork), Bandizip bz.exe (commercial ZIP writer).
+function Find-ToolExe([string[]]$Names, [string[]]$Paths) {
+    foreach ($n in $Names) {
+        $c = Get-Command $n -ErrorAction SilentlyContinue
+        if ($c) { return $c.Source }
+    }
+    foreach ($p in $Paths) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
+    return $null
+}
+$zpaqExe = Find-ToolExe @("zpaqfranz.exe", "zpaq.exe") @(
+    "$env:ProgramFiles\PeaZip\res\bin\zpaq\zpaq.exe",
+    "$env:LOCALAPPDATA\Programs\PeaZip\res\bin\zpaq\zpaq.exe")
+if (-not $zpaqExe) {
+    $found = Get-ChildItem "$env:USERPROFILE\Tools" -Recurse -Filter "zpaq*.exe" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($found) { $zpaqExe = $found.FullName }
+}
+if ($zpaqExe -and -not $SkipZpaq) {
+    Write-Host "zpaq competitor: $zpaqExe"
+    # zpaqfranz (PeaZip-bundled) default config: syntax is `a <arc> <dir>`
+    # (no -m switch in franz mode; -715 -m5 after the inputs gives the
+    # upstream max config at ~100x the time — reference-probed at
+    # 23.03% in 188s on this corpus, see docs/progress.md).
+    $cells += @{ Tool = "zpaqfranz"; Case = "zpaq default (ceiling ref)"; Make = { param($out) & $zpaqExe a $out $src }; Ext = "zpaq" }
+}
+$nanaC = Find-ToolExe @("NanaZipC.exe") @("$env:LOCALAPPDATA\Microsoft\WindowsApps\NanaZipC.exe")
+if ($nanaC) {
+    Write-Host "NanaZip competitor: $nanaC"
+    $cells += @{ Tool = "NanaZip"; Case = "zip -mx=9"; Make = { param($out) & $nanaC a -tzip -mx=9 $out "$src\*" }; Ext = "zip" }
+    if (-not $ZipOnly) {
+        $cells += @{ Tool = "NanaZip"; Case = "7z -mx=9"; Make = { param($out) & $nanaC a -t7z -mx=9 $out "$src\*" }; Ext = "7z" }
+    }
+}
+$bzExe = Find-ToolExe @("bz.exe") @("$env:ProgramFiles\Bandizip\bz.exe")
+if ($bzExe) {
+    Write-Host "Bandizip competitor: $bzExe"
+    $cells += @{ Tool = "Bandizip"; Case = "zip -l:9"; Make = { param($out) & $bzExe c -fmt:zip -l:9 -r -y $out "$src\*" }; Ext = "zip" }
 }
 
 $csv = "$WorkDir\bench-zip-$Tier.csv"

@@ -95,13 +95,13 @@ inline ProfileConfig profile_for(ProfileId id) {
         case ProfileId::Maximum:
             c.name = "Maximum";
             // Fixed codec by class (no serial trial races): FAST-LZMA2
-            // level 8 / 32 MiB dict for chunks >= 1 MiB, zstd-19 below.
-            // 16 MiB chunks with dict = 2x chunk keep solid-style ratio
+            // level 8 / 64 MiB dict for chunks >= 1 MiB, zstd-19 below.
+            // 32 MiB chunks with dict = 2x chunk keep solid-style ratio
             // within ~1pt while FL2 MT keeps every worker busy.
-            c.target_chunk_bytes = 16ull * 1024 * 1024;
+            c.target_chunk_bytes = 32ull * 1024 * 1024;
             c.zstd_window_bytes = 8ull * 1024 * 1024;
             c.zstd_level = 19;
-            c.lzma_dict_bytes = 32ull * 1024 * 1024;
+            c.lzma_dict_bytes = 64ull * 1024 * 1024;
             c.lzma_preset = 9;
             c.lzma_extreme = true;
             c.fl2_level = 8;
@@ -116,10 +116,10 @@ inline ProfileConfig profile_for(ProfileId id) {
             break;
         case ProfileId::Ultra:
             c.name = "Ultra";
-            c.target_chunk_bytes = 32ull * 1024 * 1024;
+            c.target_chunk_bytes = 64ull * 1024 * 1024;
             c.zstd_window_bytes = 8ull * 1024 * 1024;
             c.zstd_level = 19;  // small chunks only; FL2 carries Ultra
-            c.lzma_dict_bytes = 64ull * 1024 * 1024;
+            c.lzma_dict_bytes = 128ull * 1024 * 1024;
             c.lzma_preset = 9;
             c.lzma_extreme = true;
             c.lzma_nice_len = 273;
