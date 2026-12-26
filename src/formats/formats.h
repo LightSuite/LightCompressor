@@ -23,9 +23,21 @@ std::string sniff_format(const std::wstring& path);
 
 // Write a ZIP archive (store + deflate, ZIP64 when needed) at zip_path
 // containing the given input files/dirs (recursive, relative names).
+// zip_method: 8 = deflate (universally compatible), 93 = Zstandard
+// (APPNOTE method 93; much faster + smaller, needs a zstd-capable reader).
 bool zip_write(const std::vector<std::wstring>& inputs,
                const std::wstring& zip_path, const ProgressFn& progress,
-               std::wstring& error);
+               std::wstring& error, int zip_method = 8, int zstd_level = 3,
+               int deflate_level = 6, unsigned threads = 0);
+
+// Write an archive in the foreign format implied by archive_path's
+// extension (.gz/.zst/.lz4/.bz2/.xz/.br single-file, .tar[.gz|.bz2|.xz|
+// .zst|.lz4|.br], .zip/.zipx, .cab, .7z). effort: 0=fast, 1=default,
+// 2=maximum, 3=ultra (same ladder as the native profiles).
+bool archive_write(const std::vector<std::wstring>& inputs,
+                   const std::wstring& archive_path, int effort,
+                   unsigned threads, const ProgressFn& progress,
+                   std::wstring& error);
 
 // Extract/list/test ZIP, TAR, GZ (single-file), TAR.GZ/TAR.BZ2/TAR.XZ via
 // zlib where applicable. Unsupported kinds fill error and return false.

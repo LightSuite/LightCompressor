@@ -1182,6 +1182,39 @@ bool has_zip_extension(const std::wstring& path) {
            lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+// Foreign formats written by formats::archive_write (single-file codecs,
+// TAR variants, CAB). ".zip" keeps its own compatible deflate path above.
+bool has_foreign_extension(const std::wstring& path) {
+    std::wstring lower = lc::platform::to_lower_wide(path);
+    static const wchar_t* kSuffixes[] = {
+        L".zipx", L".cab", L".7z", L".tar.gz", L".tgz", L".tar.bz2", L".tar.xz",
+        L".tar.zst", L".tar.lz4", L".tar.br", L".tar", L".gz", L".zst",
+        L".lz4", L".bz2", L".xz", L".br",
+    };
+    for (const wchar_t* suffix : kSuffixes) {
+        const std::wstring suf(suffix);
+        if (lower.size() > suf.size() &&
+            lower.compare(lower.size() - suf.size(), suf.size(), suf) == 0)
+            return true;
+    }
+    return false;
+}
+
+int effort_for_profile(core::ProfileId profile) {
+    switch (profile) {
+        case core::ProfileId::Store:
+        case core::ProfileId::Fast:
+            return 0;
+        case core::ProfileId::Default:
+            return 1;
+        case core::ProfileId::Maximum:
+            return 2;
+        case core::ProfileId::Ultra:
+            return 3;
+    }
+    return 1;
+}
+
 // Absolute, slash-normalized, lowercased path for equality/prefix checks.
 std::wstring absolute_lower(const std::wstring& p) {
     wchar_t buf[32768] = L"";
@@ -1221,7 +1254,22 @@ bool compress_paths(const std::vector<std::wstring>& inputs, const JobOptions& o
         return false;
     }
     if (has_zip_extension(opts.archive_path)) {
-        return formats::zip_write(inputs, opts.archive_path, progress, error);
+        unsigned threads = opts.threads
+                               ? opts.threads
+                               : std::thread::hardware_concurrency();
+        if (threads == 0) threads = 4;
+        return formats::archive_write(inputs, opts.archive_path,
+                                      effort_for_profile(opts.profile), threads,
+                                      progress, error);
+    }
+    if (has_foreign_extension(opts.archive_path)) {
+        unsigned threads = opts.threads
+                               ? opts.threads
+                               : std::thread::hardware_concurrency();
+        if (threads == 0) threads = 4;
+        return formats::archive_write(inputs, opts.archive_path,
+                                      effort_for_profile(opts.profile), threads,
+                                      progress, error);
     }
     // .lcp (and any other extension) go to the native container.
     return core::lcp_compress(inputs, opts, progress, error);

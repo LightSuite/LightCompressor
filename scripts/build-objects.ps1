@@ -17,7 +17,7 @@ function Add-Job([string]$Out, [string]$Src, [string[]]$Prefix, [bool]$CXX, [str
 }
 
 # ---- Vendored C (third_party\BUILD-NOTES.md is canonical) ----
-$cflags = @("-O2", "-std=c99", "-DZSTD_LEGACY_SUPPORT=0", "-D_WIN32_WINNT=0x0A00",
+$cflags = @("-O2", "-std=c99", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD", "-D_WIN32_WINNT=0x0A00",
             "-DWINVER=0x0A00", "-Ithird_party\zstd\lib", "-Ithird_party\zstd\lib\common",
             "-Ithird_party\lzma-sdk\C", "-Ithird_party\zlib", "-Ithird_party\xxhash")
 $zs = "third_party\zstd\lib"
@@ -50,16 +50,76 @@ foreach ($s in @("adler32.c", "crc32.c", "deflate.c", "inflate.c", "inffast.c",
     Add-Job (Join-Path $objDir ("zl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
         (Join-Path $root "third_party\zlib\$s") $cflags $false ""
 }
+# ---- LZMA SDK XZ/7z coders for foreign formats (read .xz/.7z, write .xz) ----
+foreach ($s in @("Xz.c", "XzEnc.c", "XzDec.c", "XzIn.c", "XzCrc64.c", "XzCrc64Opt.c",
+                "Sha256.c", "Sha256Opt.c", "Bra.c", "Bra86.c", "BraIA64.c", "Delta.c",
+                "Ppmd8.c", "Ppmd8Dec.c", "Ppmd8Enc.c", "Ppmd7.c", "Ppmd7Dec.c",
+                "Ppmd7Enc.c", "Bcj2.c",
+                "7zAlloc.c", "7zArcIn.c", "7zBuf.c", "7zBuf2.c", "7zCrc.c",
+                "7zCrcOpt.c", "7zDec.c")) {
+    Add-Job (Join-Path $objDir ("lz_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
+        (Join-Path $root "third_party\lzma-sdk\C\$s") $cflags $false ""
+}
+# ---- bzip2 1.0.8 (third_party\bzip2, BZ_NO_STDIO: streaming API only) ----
+$bzflags = $cflags + @("-DBZ_NO_STDIO", "-Ithird_party\bzip2")
+foreach ($s in @("blocksort.c", "bzlib.c", "compress.c", "crctable.c",
+                "decompress.c", "huffman.c", "randtable.c")) {
+    Add-Job (Join-Path $objDir ("bz_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
+        (Join-Path $root "third_party\bzip2\$s") $bzflags $false ""
+}
+# ---- LZ4 frame encoder 1.9.4 (third_party\lz4; XXH32 from vendored xxhash) ----
+$l4flags = $cflags + @("-Ithird_party\lz4")
+foreach ($s in @("lz4.c", "lz4hc.c", "lz4frame.c")) {
+    Add-Job (Join-Path $objDir ("l4_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
+        (Join-Path $root "third_party\lz4\$s") $l4flags $false ""
+}
+# ---- libdeflate 1.24 (third_party\libdeflate: deflate compress only) ----
+$dlflags = $cflags + @("-Ithird_party\libdeflate", "-Ithird_party\libdeflate\lib")
+foreach ($s in @("deflate_compress.c", "utils.c")) {
+    Add-Job (Join-Path $objDir ("dl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
+        (Join-Path $root "third_party\libdeflate\lib\$s") $dlflags $false ""
+}
+foreach ($s in @("x86\cpu_features.c")) {
+    Add-Job (Join-Path $objDir ("dl_" + [IO.Path]::GetFileNameWithoutExtension($s) + ".o")) `
+        (Join-Path $root "third_party\libdeflate\lib\$s") $dlflags $false ""
+}
+# ---- Brotli 1.1.0 (third_party\brotli\c: common + dec + enc) ----
+$brflags = $cflags + @("-Ithird_party\brotli\c\include")
+foreach ($d in @("common", "dec", "enc")) {
+    foreach ($f in Get-ChildItem (Join-Path $root "third_party\brotli\c\$d\*.c")) {
+        Add-Job (Join-Path $objDir ("br_" + $d + "_" + [IO.Path]::GetFileNameWithoutExtension($f.Name) + ".o")) `
+            $f.FullName $brflags $false ""
+    }
+}
+
+# ---- UnRAR 7.3.3 RARDLL (third_party\unrar; read-only RAR decoding) ----
+# File list mirrors upstream makefile OBJECTS + LIB_OBJ (RARDLL mode).
+$urflags = @("-O2", "-std=c++17", "-DUNICODE", "-D_UNICODE", "-DRARDLL",
+             "-DRAR_SMP", "-D_FILE_OFFSET_BITS=64", "-D_LARGEFILE_SOURCE",
+             "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-Ithird_party\unrar")
+foreach ($s in @("rar", "strlist", "strfn", "pathfn", "smallfn", "global", "file",
+                 "filefn", "filcreat", "archive", "arcread", "unicode", "system",
+                 "crypt", "crc", "rawread", "encname", "resource", "match",
+                 "timefn", "rdwrfn", "consio", "options", "errhnd", "rarvm",
+                 "secpassword", "rijndael", "getbits", "sha1", "sha256",
+                 "blake2s", "hash", "extinfo", "extract", "volume", "list",
+                 "find", "unpack", "headers", "threadpool", "rs16", "cmddata",
+                 "ui", "largepage", "filestr", "scantree", "dll", "qopen",
+                 "isnt", "motw", "rarpch", "rs")) {
+    Add-Job (Join-Path $objDir ("ur_" + $s + ".o")) `
+        (Join-Path $root "third_party\unrar\$s.cpp") $urflags $true ""
+}
 
 # ---- App C++ TUs (linked into gui/cli/tests/selftest variants) ----
 $cxxflags = @("-std=c++17", "-O2", "-Wall", "-Wextra", "-DUNICODE", "-D_UNICODE",
               "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-DZSTD_LEGACY_SUPPORT=0",
               "-Isrc", "-Isrc\core", "-Isrc\platform", "-Isrc\ui", "-Isrc\formats",
               "-Ithird_party\zstd\lib", "-Ithird_party\lzma-sdk\C",
-              "-Ithird_party\zlib", "-Ithird_party\xxhash")
+              "-Ithird_party\zlib", "-Ithird_party\xxhash", "-Ithird_party\bzip2",
+              "-Ithird_party\lz4", "-Ithird_party\brotli\c\include")
 $appDir = Join-Path $objDir "app"
 New-Item -ItemType Directory -Force $appDir | Out-Null
-$appSrcs = @("src\main.cpp", "src\cli_main.cpp", "src\formats\formats.cpp",
+$appSrcs = @("src\main.cpp", "src\cli_main.cpp", "src\formats\formats.cpp", "src\formats\rar_reader.cpp",
              "src\platform\shell_settings.cpp", "src\platform\assoc_hash.cpp",
              "src\ui\theme.cpp", "src\ui\text.cpp", "src\ui\gfx.cpp",
              "src\ui\main_window.cpp", "src\ui\options_window.cpp",

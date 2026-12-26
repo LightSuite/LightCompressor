@@ -35,35 +35,35 @@ if "%~1"=="clean-objects" set "FORCE=-Force"
 pwsh -NoProfile -ExecutionPolicy Bypass -File "scripts\build-objects.ps1" %FORCE%
 if errorlevel 1 (popd & exit /b 1)
 set "VENDOR_OBJS="
-for %%F in (build\obj\zs_*.o build\obj\lz_*.o build\obj\zl_*.o build\obj\xxh.o) do set "VENDOR_OBJS=!VENDOR_OBJS! "%%F""
+for %%F in (build\obj\zs_*.o build\obj\lz_*.o build\obj\zl_*.o build\obj\bz_*.o build\obj\l4_*.o build\obj\br_*.o build\obj\dl_*.o build\obj\ur_*.o build\obj\xxh.o) do set "VENDOR_OBJS=!VENDOR_OBJS! "%%F""
 set "CORE_OBJS="build\obj\app\src_core_container.o" "build\obj\app\src_core_cli.o""
-set "FORMATS_OBJ="build\obj\app\src_formats_formats.o""
+set "FORMATS_OBJ="build\obj\app\src_formats_formats.o" "build\obj\app\src_formats_rar_reader.o""
 
 set "CXXFLAGS=-std=c++17 -O2 -Wall -Wextra -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DZSTD_LEGACY_SUPPORT=0 -Isrc -Isrc\core -Isrc\platform -Isrc\ui -Isrc\formats -Ithird_party\zstd\lib -Ithird_party\lzma-sdk\C -Ithird_party\zlib -Ithird_party\xxhash -Wl,--no-insert-timestamp"
 rem Full -static on every link below: the dynamic libwinpthread-1.dll /
 rem libstdc++-6.dll do not exist on user machines (Explorer silently
 rem fails to load the shell DLL; the exe dies with a System Error dialog
 rem when launched outside a MinGW PATH). UCRT stays a system DLL.
-set "APP_LIBS=-lgdiplus -ldwrite -lgdi32 -luser32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lcomdlg32 -lcomctl32"
+set "APP_LIBS=-lgdiplus -ldwrite -lgdi32 -luser32 -lshell32 -ladvapi32 -lbcrypt -lpowrprof -lole32 -loleaut32 -luuid -lcomdlg32 -lcomctl32"
 
 g++ %CXXFLAGS% -municode -mwindows -static -o "build\LightCompressor.exe" ^
   "build\obj\app\src_main.o" !CORE_OBJS! %FORMATS_OBJ% "build\obj\app\src_ui_theme.o" "build\obj\app\src_ui_text.o" "build\obj\app\src_ui_gfx.o" "build\obj\app\src_ui_main_window.o" "build\obj\app\src_ui_options_window.o" "build\obj\app\src_platform_shell_settings.o" "build\obj\app\src_platform_assoc_hash.o" !VENDOR_OBJS! %RES_OBJ% %APP_LIBS%
 if errorlevel 1 (popd & exit /b 1)
 
 g++ %CXXFLAGS% -municode -static -o "build\LightCompressor-cli.exe" ^
-  "build\obj\app\src_cli_main.o" !CORE_OBJS! %FORMATS_OBJ% !VENDOR_OBJS! %CLI_RES_OBJ% -ladvapi32
+  "build\obj\app\src_cli_main.o" !CORE_OBJS! %FORMATS_OBJ% !VENDOR_OBJS! %CLI_RES_OBJ% -ladvapi32 -lbcrypt -lpowrprof
 if errorlevel 1 (popd & exit /b 1)
 
 rem ---- Tests + core self-test ----
 if not defined SKIP_TESTS (
     g++ %CXXFLAGS% -static -o "build\LightCompressor-tests.exe" ^
-      "build\obj\app\src_tests_test_main.o" !CORE_OBJS! %FORMATS_OBJ% "build\obj\app\src_platform_assoc_hash.o" !VENDOR_OBJS! -ladvapi32 -lshell32
+      "build\obj\app\src_tests_test_main.o" !CORE_OBJS! %FORMATS_OBJ% "build\obj\app\src_platform_assoc_hash.o" !VENDOR_OBJS! -ladvapi32 -lbcrypt -lpowrprof -lshell32
     if errorlevel 1 (popd & exit /b 1)
     "build\LightCompressor-tests.exe"
     if errorlevel 1 (popd & exit /b 1)
 
     g++ %CXXFLAGS% -municode -static -o "build\LightCompressor-selftest.exe" ^
-      "build\obj\app\src_core_selftest_main_st.o" "build\obj\app\src_core_container.o" "build\obj\app\src_core_cli.o" %FORMATS_OBJ% !VENDOR_OBJS! -ladvapi32
+      "build\obj\app\src_core_selftest_main_st.o" "build\obj\app\src_core_container.o" "build\obj\app\src_core_cli.o" %FORMATS_OBJ% !VENDOR_OBJS! -ladvapi32 -lbcrypt -lpowrprof
     if errorlevel 1 (popd & exit /b 1)
     "build\LightCompressor-selftest.exe"
     if errorlevel 1 (popd & exit /b 1)
