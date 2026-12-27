@@ -6,9 +6,11 @@ core features.
 
 ## Status
 
-MVP scaffold (0.1.0): application shell and custom-painted UI only.
-Compression, extraction, integrity testing and batch operations are CLI
-placeholders that report `NOT_IMPLEMENTED`; no compression logic yet.
+Compression, extraction, integrity testing, benchmarking and batch operations
+run in the shared core through `LightCompressor-cli.exe` and the GUI (CLI
+verbs); the Explorer shell extension and the self-contained all-users installer
+are also built. See `docs\progress.md` for measured format support, speeds and
+ratios.
 
 ## Build
 
@@ -16,9 +18,11 @@ placeholders that report `NOT_IMPLEMENTED`; no compression logic yet.
 scripts\build.bat
 ```
 
-Outputs `build\LightCompressor.exe` and `build\LightCompressor-tests.exe`,
-runs the pure tests, and ends with `BUILD_OK`. Use `scripts\build.bat
-skip-tests` for the app-only iteration fast path.
+Outputs `build\LightCompressor.exe`, `build\LightCompressor-cli.exe`,
+`build\lcshellext.dll`, the sparse identity package and
+`build\LightCompressorSetup.exe` (plus the tests/selftest build and run unless
+`skip-tests`), and ends with `BUILD_OK`. Use `scripts\build.bat skip-tests`
+for the app-only iteration fast path.
 
 ## Versioning
 

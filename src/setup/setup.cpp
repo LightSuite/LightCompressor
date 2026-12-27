@@ -1084,7 +1084,7 @@ void paint_setup(UiState& st)
         COLORREF edge =
             checked ? st.theme.accent : blend_color(st.theme.bg, st.theme.text2, 0.65);
         if (!enabled) {
-            fill = checked ? blend_color(st.theme.accent, st.theme.bg, 0.55) : st.theme.control;
+            fill = st.theme.control;
             edge = st.theme.border;
         }
         c.boxed(box.left, box.top, box.right, box.bottom, st.s(4), fill, edge);

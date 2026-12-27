@@ -110,23 +110,25 @@ inline COLORREF style_hover_card(const Theme& t)
 }
 inline COLORREF style_selected_card(const Theme& t)
 {
-    return blend_color(t.card, t.accent, t.dark ? 0.26 : 0.14);
+    // Neutral solids only (no accent washes); accent is reserved for
+    // primary buttons, checked boxes, progress and selection highlight.
+    return blend_color(t.card, t.text, t.dark ? 0.14 : 0.09);
 }
 inline COLORREF style_selected_focus_card(const Theme& t)
 {
-    return blend_color(t.card, t.accent, t.dark ? 0.34 : 0.21);
+    return blend_color(t.card, t.text, t.dark ? 0.20 : 0.13);
 }
 inline COLORREF style_selected_side(const Theme& t)
 {
-    return blend_color(t.bg, t.accent, t.dark ? 0.26 : 0.14);
+    return blend_color(t.bg, t.text, t.dark ? 0.14 : 0.09);
 }
 inline COLORREF style_current_row(const Theme& t)
 {
-    return blend_color(t.card, t.accent, t.dark ? 0.11 : 0.07);
+    return blend_color(t.card, t.text, t.dark ? 0.06 : 0.04);
 }
 inline COLORREF style_current_side(const Theme& t)
 {
-    return blend_color(t.bg, t.accent, t.dark ? 0.15 : 0.10);
+    return blend_color(t.bg, t.text, t.dark ? 0.08 : 0.05);
 }
 inline COLORREF style_alt_row(const Theme& t)
 {
@@ -142,15 +144,15 @@ inline COLORREF style_accent_hover(const Theme& t)
 }
 inline COLORREF style_accent_pressed(const Theme& t)
 {
-    return blend_color(t.accent, t.on_accent, 0.26);
+    return blend_color(t.accent, RGB(0, 0, 0), 0.12);
 }
 inline COLORREF style_chip_bg(const Theme& t)
 {
-    return blend_color(t.bg, t.accent, t.dark ? 0.20 : 0.12);
+    return blend_color(t.bg, t.text, t.dark ? 0.08 : 0.05);
 }
 inline COLORREF style_chip_hover(const Theme& t)
 {
-    return blend_color(t.bg, t.accent, t.dark ? 0.28 : 0.19);
+    return blend_color(t.bg, t.text, t.dark ? 0.14 : 0.09);
 }
 inline COLORREF style_disabled(const Theme& t)
 {

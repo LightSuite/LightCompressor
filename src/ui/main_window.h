@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -21,10 +22,12 @@
 
 class MainWindow {
 public:
-    static constexpr wchar_t kClassName[] = L"LightCompressor.MainWindow";
+    // Runtime class name (src/app_identity.h): DEV builds register/find
+    // LightCompressor-DEV.MainWindow so both instances can coexist.
     static constexpr int kLogicalWidth = 1024;
     static constexpr int kLogicalHeight = 640;
 
+    ~MainWindow();
     bool create(HINSTANCE instance);
     HWND hwnd() const { return hwnd_; }
     void show(int cmd_show);
@@ -78,6 +81,13 @@ private:
     void paint(HDC target = nullptr);  // nullptr = normal WM_PAINT path
     void rebuild_fonts();
     void apply_theme_mode();
+    // Native small file-type icons (SHGetFileInfoW), cached by extension /
+    // "<dir>" / actual path for special folders. The cache holds icons at
+    // the current DPI size only and is cleared on DPI/theme change and at
+    // destruction (DestroyIcon per entry).
+    void clear_icon_cache();
+    HICON icon_for_name(const std::wstring& name, bool is_dir);
+    HICON icon_for_path(const std::wstring& path, bool is_dir);
 
     struct Layout {
         RECT header_icon{};
@@ -132,7 +142,67 @@ private:
     RECT row_rect(int visible_index) const;
     RECT row_remove_rect(int visible_index) const;
     int visible_row_count() const;
-    int row_at(POINT pt) const;  // active-list index (compress or browse), or -1
+    int row_at(POINT pt) const;  // active-list index (folder view or browse), or -1
+
+    // Folder browsing (WinRAR model): current_dir_ lists on-disk rows in
+    // folder_rows_; items_ is the independent staging set for compress.
+    enum class FolderRowKind { Up, Folder, File, Archive };
+    struct FolderRow {
+        FolderRowKind kind = FolderRowKind::File;
+        std::wstring path;      // full path (parent dir for Up)
+        std::wstring name;      // display name (".." for Up)
+        std::uint64_t size = 0;
+        std::wstring modified;
+        std::int64_t modified_unix = 0;
+        bool is_archive = false;
+    };
+    enum class SortKey { Name, Size, Date, Type };
+    std::wstring current_dir_;
+    std::vector<FolderRow> folder_rows_;
+    int folder_selected_ = -1;  // focus/anchor row (last plain-activated row)
+    int folder_anchor_ = -1;    // Shift-range anchor row (view index)
+    // Explorer/WinRAR selection set, parallel to folder_rows_. Staging
+    // (items_) is separate state touched only by checkbox clicks, Space,
+    // and "Add files to archive" — row clicks never stage.
+    std::vector<char> folder_selected_flags_;
+    bool folder_row_selected(int row) const;
+    bool folder_has_selection() const;
+    void folder_select_only(int row);
+    void folder_select_range(int lo, int hi, bool clear_first);
+    int folder_target_row() const;  // first selected row, else the focus row
+    std::vector<std::wstring> folder_selection_paths() const;  // non-Up selected
+    void stage_folder_selection();  // add selected (or focus) rows to items_
+    RECT row_checkbox_rect(int row) const;  // staging checkbox of an active row
+    int nearest_row_at(POINT pt) const;     // row clamped into the rows area
+    std::vector<int> browse_entries_for_row(int row) const;
+    void folder_activate_row(int row);  // double-click/Enter semantics (folder)
+    void browse_activate_row(int row);  // double-click/Enter semantics (browse)
+    void browse_select_only(int row);
+    SortKey sort_key_ = SortKey::Name;
+    bool sort_ascending_ = true;
+    int open_menu_ = -1;  // menu-bar index with its popup open, or -1
+    struct PathSegment { RECT rect{}; std::wstring target; std::wstring label; };
+    std::vector<PathSegment> path_segments() const;
+    bool folder_at_root() const;
+    void refresh_folder_view();
+    void navigate_folder(const std::wstring& dir);
+    void folder_go_up();
+    bool row_is_staged(const std::wstring& path) const;
+    int staged_index_of(const std::wstring& path) const;
+    void toggle_staged_row(int row);
+    void ensure_staged_row(int row);
+    std::wstring folder_summary_text() const;
+    void show_context_menu(POINT pt);
+    void ctx_select_all();
+    void ctx_copy_files();
+    void ctx_copy_names();
+    void ctx_add_to_archive();
+    void ctx_view_file();
+    void ctx_run();
+    void ctx_delete_selection();
+    bool copy_text_to_clipboard(const std::wstring& text);
+    bool copy_files_to_clipboard(const std::vector<std::wstring>& paths);
+    bool extract_selected_to_temp(std::vector<std::wstring>& top_paths);
     bool browse_mode() const { return mode_ == ViewMode::Browse; }
     int active_count() const;
     int& active_scroll();
@@ -206,6 +276,9 @@ private:
     int selected_index_ = -1;
     int scroll_offset_ = 0;
     POINT hover_pt_{-1, -1};
+    int hover_row_ = -1;  // active-list row under the mouse, or -1
+    bool has_focus_ = false;  // WM_SETFOCUS/WM_KILLFOCUS: drives selection colours
+    std::map<std::wstring, HICON> icon_cache_;
 
     // Browse mode state. items_ (the compress list) is preserved untouched
     // while an archive is open so Close returns to it exactly as it was.
@@ -226,6 +299,13 @@ private:
     // temp folder and offered to Explorer via DoDragDrop.
     bool drag_armed_ = false;
     POINT drag_start_pt_{-1, -1};
+    // Rubber-band selection drag (both views): a press on empty area or an
+    // unselected row, then movement across rows. Selection follows the
+    // drag row-by-row; the band outline is painted in paint().
+    bool drag_select_active_ = false;
+    bool drag_select_add_ = false;  // Ctrl held at drag start: keep prior selection
+    int drag_select_anchor_ = -1;
+    std::vector<char> drag_select_before_;
 
     int profile_index_ = 2;  // Default
     bool use_zip_ = false;

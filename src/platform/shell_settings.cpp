@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "../app_identity.h"
 #include "assoc_hash.h"
 #include "shell_settings.h"
 
@@ -336,6 +337,10 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
 {
     error.clear();
     note.clear();
+    // DEV sandbox: never write ProgID associations/defaults, shortcuts or
+    // shell settings, and never run the PowerShell package registration.
+    if (lc_dev_mode())
+        return true;
     const std::wstring exe = exe_path.empty() ? module_path() : exe_path;
     const std::wstring dir = parent_dir(exe);
 
@@ -495,6 +500,10 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
 
 bool apply_pending_associations()
 {
+    // DEV sandbox: do not apply the installer's pending associations and
+    // do not consume the prod FirstLaunchDone flag.
+    if (lc_dev_mode())
+        return false;
     DWORD done = 0;
     if (reg_get_dword(HKEY_CURRENT_USER, kShellSettingsSubkey, L"FirstLaunchDone", done) &&
         done != 0)

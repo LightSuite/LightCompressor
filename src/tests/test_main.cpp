@@ -2,6 +2,7 @@
 #include <cstring>
 #include <cwchar>
 
+#include "../app_identity.h"
 #include "../app_version.h"
 #include "assoc_hash.h"
 
@@ -25,6 +26,171 @@ int main()
     CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 0);
     CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.1.0") == 0);
     CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.1.0") == 0);
+
+    // DEV identity (src/app_identity.h): off by default, DEV variants on,
+    // prod variants again when switched back off.
+    CHECK(!lc_dev_mode());
+    CHECK(std::wstring(lc_data_folder_name()) == L"LightCompressor");
+    CHECK(std::wstring(lc_mutex_name()) == L"Local\\LightCompressor.SingleInstance");
+    CHECK(std::wstring(lc_app_user_model_id()) == L"LightSuite.LightCompressor");
+    CHECK(std::wstring(lc_main_window_class_name()) == L"LightCompressor.MainWindow");
+    CHECK(std::wstring(lc_options_window_class_name()) == L"LightCompressor.OptionsWindow");
+    CHECK(std::wstring(lc_shell_job_class_name()) == L"LightCompressor.ShellJob");
+    CHECK(std::wstring(lc_title_suffix()).empty());
+    lc_set_dev_mode(true);
+    CHECK(lc_dev_mode());
+    CHECK(std::wstring(lc_data_folder_name()) == L"LightCompressor-DEV");
+    CHECK(std::wstring(lc_mutex_name()) ==
+          L"Local\\LightCompressor-DEV.SingleInstance");
+    CHECK(std::wstring(lc_app_user_model_id()) == L"LightSuite.LightCompressor-DEV");
+    CHECK(std::wstring(lc_main_window_class_name()) ==
+          L"LightCompressor-DEV.MainWindow");
+    CHECK(std::wstring(lc_options_window_class_name()) ==
+          L"LightCompressor-DEV.OptionsWindow");
+    CHECK(std::wstring(lc_shell_job_class_name()) == L"LightCompressor-DEV.ShellJob");
+    CHECK(std::wstring(lc_title_suffix()) == L" (DEV)");
+    lc_set_dev_mode(false);
+    CHECK(!lc_dev_mode());
+    CHECK(std::wstring(lc_data_folder_name()) == L"LightCompressor");
+    CHECK(std::wstring(lc_mutex_name()) == L"Local\\LightCompressor.SingleInstance");
+    CHECK(std::wstring(lc_app_user_model_id()) == L"LightSuite.LightCompressor");
+    CHECK(std::wstring(lc_title_suffix()).empty());
+    CHECK(std::wstring(lc_add_archive_class_name()) == L"LightCompressor.AddArchive");
+    lc_set_dev_mode(true);
+    CHECK(std::wstring(lc_add_archive_class_name()) ==
+          L"LightCompressor-DEV.AddArchive");
+    lc_set_dev_mode(false);
+
+    // DEV exe-name detection helper (pure string, no filesystem).
+    CHECK(!lc_name_is_dev(nullptr));
+    CHECK(!lc_name_is_dev(L""));
+    CHECK(!lc_name_is_dev(L"LightCompressor.exe"));
+    CHECK(!lc_name_is_dev(L"C:\\dev\\LightCompressor.exe"));
+    CHECK(!lc_name_is_dev(L"LightCompressor-DEV2.exe"));
+    CHECK(lc_name_is_dev(L"C:\\Program Files\\LightCompressor\\LightCompressor-DEV.exe"));
+    CHECK(lc_name_is_dev(L"c:\\x\\lightcompressor-dev.exe"));
+
+    // DEV write sandbox wall. Prod mode: no wall (identical to before).
+    lc_set_dev_sandbox_root(L"");
+    CHECK(lc_dev_write_allowed(L"C:\\anywhere\\out.lcp"));
+    CHECK(lc_dev_write_allowed(L""));
+    lc_set_dev_mode(true);
+    CHECK(lc_dev_sandbox_root().empty());
+    // DEV without an injected root: fail closed for every write.
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\sandbox\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L""));
+    // Relative / empty root is rejected (fail closed).
+    lc_set_dev_sandbox_root(L"relative\\root");
+    CHECK(lc_dev_sandbox_root().empty());
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\sandbox\\out.lcp"));
+    // Injected absolute root (mixed slashes / trailing separator normalized).
+    lc_set_dev_sandbox_root(L"C:/FAKE/Sandbox/");
+    CHECK(lc_dev_write_allowed(L"C:\\fake\\sandbox\\out.lcp"));
+    CHECK(lc_dev_write_allowed(L"c:\\FAKE\\Sandbox\\sub\\dir\\a.zip"));
+    CHECK(lc_dev_write_allowed(L"C:\\fake\\sandbox"));
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\sandbox2\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\sandbox-evil\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\other\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\sandbox\\..\\evil.lcp"));
+    CHECK(!lc_dev_write_allowed(L"C:\\fake\\sandbox\\..\\sandbox2\\out.lcp"));
+    CHECK(lc_dev_write_allowed(L"C:\\fake\\sandbox\\..\\sandbox\\ok.lcp"));
+    CHECK(!lc_dev_write_allowed(L"relative\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L"C:relative\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L""));
+    // Drive root as sandbox: everything on that drive only.
+    lc_set_dev_sandbox_root(L"C:\\");
+    CHECK(lc_dev_write_allowed(L"C:\\out.lcp"));
+    CHECK(lc_dev_write_allowed(L"c:\\folder\\out.lcp"));
+    CHECK(!lc_dev_write_allowed(L"D:\\out.lcp"));
+    lc_set_dev_sandbox_root(L"");
+    lc_set_dev_mode(false);
+    CHECK(lc_dev_write_allowed(L"C:\\anywhere\\out.lcp"));
+
+    // CLI DEV wall (shared helper used by cli_main.cpp and main.cpp): write
+    // verbs refused in DEV only; read-only/list/bench/help/version stay.
+    CHECK(!lc_cli_should_refuse(false, L"compress"));
+    lc_set_dev_mode(true);
+    CHECK(lc_cli_should_refuse(true, L"compress"));
+    CHECK(lc_cli_should_refuse(lc_dev_mode(), L"extract"));
+    CHECK(lc_cli_should_refuse(true, L"extract-one"));
+    CHECK(lc_cli_should_refuse(true, L"batch"));
+    CHECK(lc_cli_should_refuse(true, L"c2lcp"));
+    CHECK(lc_cli_should_refuse(true, L"c2zip"));
+    CHECK(!lc_cli_should_refuse(true, L"list"));
+    CHECK(!lc_cli_should_refuse(true, L"test"));
+    CHECK(!lc_cli_should_refuse(true, L"bench"));
+    CHECK(!lc_cli_should_refuse(true, L"help"));
+    CHECK(!lc_cli_should_refuse(true, L"--help"));
+    CHECK(!lc_cli_should_refuse(true, L"--version"));
+    CHECK(!lc_cli_should_refuse(true, L"-V"));
+    CHECK(!lc_cli_should_refuse(true, nullptr));
+    {
+        wchar_t a0[] = L"LightCompressor-cli.exe";
+        wchar_t a1[] = L"--dev";
+        wchar_t a2[] = L"--version";
+        wchar_t a3[] = L"--dev";
+        wchar_t* av[] = { a0, a1, a2, a3 };
+        int ac = 4;
+        CHECK(lc_strip_dev_flag(ac, av));
+        CHECK(ac == 2);
+        CHECK(std::wcscmp(av[0], L"LightCompressor-cli.exe") == 0);
+        CHECK(std::wcscmp(av[1], L"--version") == 0);
+    }
+    lc_set_dev_mode(false);
+
+    // DEV write wall rejects a junction inside the sandbox root (real path).
+    {
+        wchar_t tmp[MAX_PATH] = {};
+        const DWORD tl = GetTempPathW(MAX_PATH, tmp);
+        bool fixture_ok = tl > 0 && tl < MAX_PATH;
+        const std::wstring base = std::wstring(tmp) + L"LightCompressor-reparse-test-" +
+                                  std::to_wstring(GetCurrentProcessId());
+        const std::wstring root = base + L"\\sandbox";
+        const std::wstring outside = base + L"\\outside";
+        const std::wstring link = root + L"\\link";
+        if (fixture_ok)
+            fixture_ok = CreateDirectoryW(base.c_str(), nullptr) &&
+                         CreateDirectoryW(root.c_str(), nullptr) &&
+                         CreateDirectoryW(outside.c_str(), nullptr);
+        bool junction_ok = false;
+        if (fixture_ok) {
+            std::wstring cmd = L"cmd.exe /d /c mklink /J \"" + link + L"\" \"" + outside + L"\"";
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESHOWWINDOW;
+            si.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION pi{};
+            if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                               nullptr, nullptr, &si, &pi)) {
+                WaitForSingleObject(pi.hProcess, 15000);
+                DWORD code = 1;
+                GetExitCodeProcess(pi.hProcess, &code);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                junction_ok = code == 0 && lc_path_is_reparse_point(link);
+            }
+        }
+        CHECK(fixture_ok);
+        CHECK(junction_ok);
+        if (fixture_ok && junction_ok) {
+            lc_set_dev_sandbox_root(root);
+            lc_set_dev_mode(true);
+            CHECK(lc_dev_write_allowed(root + L"\\out.lcp"));
+            CHECK(lc_dev_write_allowed(root + L"\\sub\\out.lcp"));
+            CHECK(!lc_dev_write_allowed(link));
+            CHECK(!lc_dev_write_allowed(link + L"\\evil.lcp"));
+            CHECK(!lc_dev_write_allowed(root + L"\\link\\..\\..\\outside\\evil.lcp"));
+            lc_set_dev_sandbox_root(L"");
+            lc_set_dev_mode(false);
+        }
+        if (fixture_ok) {
+            if (junction_ok)
+                RemoveDirectoryW(link.c_str());
+            RemoveDirectoryW(outside.c_str());
+            RemoveDirectoryW(root.c_str());
+            RemoveDirectoryW(base.c_str());
+        }
+    }
 
     // UserChoice hash engines: vectors from the reference managed engine
     // (PS-SFTA), same vectors LightMusic tests against. Pure math, no

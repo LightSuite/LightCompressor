@@ -103,9 +103,16 @@ Theme load_theme()
     // blend the accent into the card surface.
     const COLORREF shade_target = theme.dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
     theme.accent_hover = blend_color(theme.accent, shade_target, 0.10);
-    theme.accent_tint = blend_color(theme.card, theme.accent, 0.15);
-    theme.accent_tint_hover = blend_color(theme.card, theme.accent, 0.25);
-    theme.hover_accent = blend_color(theme.hover, theme.accent, 0.15);
+    // Pressed primary: solid accent darkened toward black in both modes.
+    theme.accent_pressed = blend_color(theme.accent, RGB(0, 0, 0), 0.12);
+    // No accent tints anywhere: every non-accent surface is a neutral
+    // solid (bg/card/control/hover/pressed above and below).
+    // Menu/row hover: NEUTRAL solid greys (never accent washes — a tinted
+    // brown/grey accent blend reads as dated "beige" in menus). Stronger
+    // than the stock hover greys (246 / 64) so they read clearly on the
+    // card surface in both modes.
+    theme.hover = theme.dark ? RGB(69, 69, 69) : RGB(233, 233, 233);
+    theme.pressed = theme.dark ? RGB(54, 54, 54) : RGB(221, 221, 221);
     return theme;
 }
 

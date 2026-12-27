@@ -24,6 +24,12 @@ Tiny portable Win32 GUI + CLI compressor (C++17, MinGW-w64, static; system DLLs 
 | `scripts\release-local.ps1 [-BackupDir <dir>]` | Full build+test; package `dist\LightCompressor-v<version>-win64.zip` + setup + `.sha256` (local only) |
 | `python scripts\make-icon.py` | Regenerate icon + sparse PNGs; never hand-edit the `.ico` |
 
+## DEV sandbox
+
+- Identity (`src\app_identity.h`): `LightCompressor-DEV.exe` (`-DEV.` name) or `--dev` (stripped before AUMID/mutex/data) selects DEV; abort if isolated config folder/mutex unresolved. DEV-only: `%APPDATA%\LightCompressor-DEV`, mutex `Local\LightCompressor-DEV.SingleInstance`, classes `LightCompressor-DEV.{MainWindow,OptionsWindow,AddArchive,ShellJob}`, AUMID `LightSuite.LightCompressor-DEV`, title suffix ` (DEV)`; prod unchanged.
+- Walls: `apply_state`/`apply_pending_associations` no-op in DEV (no shell/registry/MSIX writes); CLI write verbs refused (`main.cpp`); UI compress/extract/drag-temp writes need `lc_dev_write_allowed(path)` under absolute `LC_DEV_SANDBOX` root, unset/invalid refuses (fail closed); no elevation. `build.bat` copies `LightCompressor-DEV.exe` (warn-only if locked; never kill); one DEV, parent-launched (phase 2).
+- Harness (tests only): `LightCompressor-render.exe --render build\qa\renders` (48 PNG) or `--flows build\qa\flows [flow]` (fake state, PNG/step, `UX_STEP`); tests in `test_main.cpp`.
+
 ## Module map
 
 - `src\main.cpp` — GUI entry, console attach for CLI/shell verbs, single-instance, shell-job progress window; no compression logic.
@@ -59,6 +65,7 @@ Tiny portable Win32 GUI + CLI compressor (C++17, MinGW-w64, static; system DLLs 
 
 ## Skills and docs
 
+- `skills\lightcompressor-ui\SKILL.md` — windowless PNG render gate: tests-only render command + rule (open every PNG before done).
 - `skills\lightcompressor-engineering\SKILL.md` — implementation invariants + shared-state detail.
 - `skills\lightcompressor-qa\SKILL.md` — repo QA cases citing the canonical elevated QA contract in `windows_tools\AGENTS.md`.
 - `docs\formats-support.md` (normative format truth table), `docs\progress.md` (measured record), `docs\shell-integration.md`, `docs\formats-and-virtual-drive.md`, `docs\ux-winrar-basics.md`, `docs\pending.md`; executed narratives in `docs\history\`.

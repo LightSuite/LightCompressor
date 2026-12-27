@@ -6,11 +6,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <gdiplus.h>
 #include <commctrl.h>
 
+#include "app_identity.h"
 #include "app_version.h"
 #include "lc_api.h"
 #include "platform/shell_settings.h"
@@ -66,6 +68,28 @@ bool attach_parent_console()
     }
     (void)LIGHTCOMPRESSOR_VERSION_ANSI;
     return attached;
+}
+
+// A renamed copy (LightCompressor-DEV.exe) runs in dev mode even without
+// --dev. Case-insensitive "-DEV." check on the full module path.
+bool exe_name_is_dev()
+{
+    wchar_t buf[MAX_PATH * 2] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0)
+        return false;
+    if (len < std::size(buf))
+        buf[len] = L'\0';
+    else
+        buf[std::size(buf) - 1] = L'\0';
+    return lc_name_is_dev(buf);
+}
+
+// CLI verbs that write to disk are refused in DEV mode: the CLI has no
+// sandbox injection, so allowing it would bypass the DEV write wall.
+bool is_dev_blocked_write_verb(const wchar_t* arg)
+{
+    return lc_cli_verb_is_dev_blocked(arg);
 }
 
 bool is_cli_command(const wchar_t* arg)
@@ -369,7 +393,8 @@ void job_mark_failed()
     g_job_failed = true;
     g_job_button_label = L"Close";
     g_job_show_cancel = true;
-    SetWindowTextW(g_job_hwnd, L"LightCompressor");
+    SetWindowTextW(g_job_hwnd,
+                   (std::wstring(L"LightCompressor") + lc_title_suffix()).c_str());
     job_update_snapshot();
     InvalidateRect(g_job_hwnd, nullptr, FALSE);
 }
@@ -401,6 +426,7 @@ int run_shell_job_window(int argc, wchar_t** argv, const wchar_t* verb)
         return lc::run_cli(argc, argv);
     std::wstring title = extracting ? L"Extracting " : L"Creating archive ";
     title += job_base_name(target);
+    title += lc_title_suffix();  // before truncation so "(DEV)" survives
     if (title.size() > 52)
         title.resize(52);
 
@@ -409,7 +435,7 @@ int run_shell_job_window(int argc, wchar_t** argv, const wchar_t* verb)
         WNDCLASSW wc{};
         wc.lpfnWndProc = shell_job_wndproc;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"LightCompressor.ShellJob";
+        wc.lpszClassName = lc_shell_job_class_name();
         wc.hbrBackground = nullptr;  // custom-painted background
         RegisterClassW(&wc);
         registered = true;
@@ -422,7 +448,7 @@ int run_shell_job_window(int argc, wchar_t** argv, const wchar_t* verb)
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
     const int ox = work_area.left + ((work_area.right - work_area.left) - w) / 2;
     const int oy = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightCompressor.ShellJob",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, lc_shell_job_class_name(),
                                 title.c_str(), WS_CAPTION | WS_SYSMENU | WS_POPUP,
                                 ox, oy, w, h, nullptr, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
@@ -500,7 +526,6 @@ int run_shell_job_window(int argc, wchar_t** argv, const wchar_t* verb)
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
 {
     enable_per_monitor_dpi();
-    SetCurrentProcessExplicitAppUserModelID(L"LightSuite.LightCompressor");
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -512,6 +537,55 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
                 LocalFree(argv);
         }
     } guard{argv};
+
+    // DEV detection before AppUserModelID/mutex/CLI dispatch: exe name is
+    // primary (-DEV.), a --dev token anywhere is accepted and stripped by
+    // compacting argv, so `LightCompressor-DEV.exe --dev -something` (and
+    // `--dev compress ...`) parses identically to prod.
+    bool dev_mode = exe_name_is_dev();
+    if (argv) {
+        int kept = 1;
+        for (int i = 1; i < argc; ++i) {
+            if (std::wcscmp(argv[i], L"--dev") == 0) {
+                dev_mode = true;
+                continue;
+            }
+            argv[kept++] = argv[i];
+        }
+        argc = kept;
+    }
+    // Dev mode must be known before any data path, identity or window-class
+    // lookup: it swaps in isolated folders/names so a DEV instance can run
+    // beside prod without touching its data or registration.
+    lc_set_dev_mode(dev_mode);
+    if (dev_mode)
+        lc_set_dev_sandbox_root_from_env();  // empty/invalid => all writes refused
+
+    if (dev_mode) {
+        // Fail closed: a DEV instance whose isolated config dir cannot be
+        // resolved must abort, never fall back to prod %APPDATA% data.
+        wchar_t buffer[MAX_PATH] = {};
+        const std::wstring leaf = lc_data_folder_name();
+        std::wstring dir;
+        if (SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, buffer) == S_OK && buffer[0]) {
+            dir = std::wstring(buffer) + L"\\" + leaf;
+            while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/'))
+                dir.pop_back();
+        }
+        const bool ends_dev =
+            dir.size() >= leaf.size() &&
+            dir.compare(dir.size() - leaf.size(), leaf.size(), leaf) == 0 &&
+            leaf.find(L"-DEV") != std::wstring::npos;
+        if (!ends_dev) {
+            MessageBoxW(nullptr,
+                        L"LightCompressor DEV could not resolve its isolated config folder. "
+                        L"Aborting instead of touching the prod app's data.",
+                        L"LightCompressor DEV", MB_ICONERROR | MB_OK);
+            return 1;
+        }
+    }
+
+    SetCurrentProcessExplicitAppUserModelID(lc_app_user_model_id());
 
     std::vector<std::wstring> initial_paths;
     if (argv && argc > 1) {
@@ -530,6 +604,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
                 initial_paths.emplace_back(argv[i]);
             }
         } else if (is_cli_command(argv[1])) {
+            if (dev_mode && is_dev_blocked_write_verb(argv[1])) {
+                if (attach_parent_console())
+                    std::fwprintf(stderr,
+                                  L"LightCompressor DEV: CLI write verb '%ls' is disabled in "
+                                  L"DEV mode.\n",
+                                  argv[1]);
+                return 1;
+            }
             const bool attached = attach_parent_console();
             const bool job_verb = std::wcscmp(argv[1], L"compress") == 0 ||
                                   std::wcscmp(argv[1], L"c2lcp") == 0 ||
@@ -553,13 +635,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
         }
     }
 
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\LightCompressor.SingleInstance");
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, lc_mutex_name());
+    if (dev_mode && !mutex) {
+        MessageBoxW(nullptr,
+                    L"LightCompressor DEV could not create its single-instance mutex. "
+                    L"Aborting instead of risking the prod app's instance.",
+                    L"LightCompressor DEV", MB_ICONERROR | MB_OK);
+        return 1;
+    }
     // Plain launches (no paths) restore the running window. Launches with
     // paths (file associations, shell Open/Add) open a NEW window seeded
     // with those paths, so opening a second archive shows that archive
     // instead of silently discarding it behind the first window.
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS && initial_paths.empty()) {
-        HWND existing = FindWindowW(MainWindow::kClassName, nullptr);
+        HWND existing = FindWindowW(lc_main_window_class_name(), nullptr);
         if (existing) {
             DWORD existing_pid = 0;
             GetWindowThreadProcessId(existing, &existing_pid);

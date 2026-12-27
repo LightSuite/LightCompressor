@@ -4,7 +4,7 @@ Living checklist the UI work is graded against; update it in the same change tha
 
 ## Navigation
 
-Window opens on a real folder listing; first row `..` (hidden at drive root); double-click folder/`..` enters/goes up; Up chip + clickable breadcrumbs; Backspace/Alt+Backspace go up (folder and archive views); double-click archive opens it inside the app; Esc inside an archive returns to the containing folder; single-click toggles staging (survives navigation); double-click regular file stages it (never launches it); status bar shows folder totals or staged count.
+Window opens on a real folder listing; first row `..` (hidden at drive root); plain click selects only (Ctrl toggles, Shift extends; never stages), checkbox square / Space / Add files to archive stage (staging survives navigation), `x` chip unstages; double-click folder/`..` enters/goes up; Up chip + clickable breadcrumbs; Backspace/Alt+Backspace go up (folder and archive views); double-click archive opens it inside the app; double-click a regular file opens it with its associated app (never stages); double-click on the checkbox square activates nothing; Esc inside an archive returns to the containing folder; status bar shows folder totals or staged count.
 
 ## Theme and visual rules
 
@@ -12,7 +12,7 @@ System light/dark followed everywhere (main, Options, compress dialog) via `WM_S
 
 ## Context menu
 
-Run (file opens; folder enters; archive opens inside), Select all (Ctrl+A), Copy files (real `CF_HDROP`), Copy full names, Add files to archive (Alt+A → compress dialog with selection staged), Delete (Del; staging only, never user files), View file (Alt+V; temp extract + open), Sort by submenu (Name/Size/Date/Type + Ascending, checked state). DEFERRED: Create a new folder, Rename (F2), View as submenu.
+Run (file opens; folder enters; archive opens inside), Select all (Ctrl+A; highlights rows, never stages), Copy files (real `CF_HDROP`), Copy full names, Add files to archive (Alt+A → stages the selected rows then opens the Add-to-archive dialog), Delete (Del; removes staged rows from the list, never touches disk), View file (Alt+V; temp extract + open), Sort by submenu (Name/Size/Date/Type + Ascending, checked state). DEFERRED: Create a new folder, Rename (F2), View as submenu.
 
 ## Dialogs
 
