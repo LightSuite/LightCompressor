@@ -7,6 +7,8 @@ description: LightCompressor-specific QA cases citing the canonical elevated QA 
 
 Canonical method (criteria/evidence, elevated harness, condition waits, `PrintWindow` capture validation, HWND-targeted `PostMessageW` driving of owner-drawn controls, independent-state asserts, negative controls, cleanup asserts, foreground independence, durable evidence outside `%TEMP%`): `windows_tools\AGENTS.md` § "Agent-driven Windows UI QA". Phase 1 launches nothing; GUI/sandbox automation runs only at phase 2 or on an agent-launched sandbox instance. Below are only the repo-specific cases.
 
+Lean QA default per edit: one build/test pass and, for a UI change, inspect only the changed surface (at most 1-2 captures); rely on existing regression assertions; full matrices, pixel sweeps and coverage audits are pre-release only. Never weaken or delete a test to pass.
+
 ## Harness (reuse, do not reinvent)
 
 - `scripts\qa_lib.ps1` — interaction only via `PostMessageW`/`SendMessageW` to our OWN HWNDs (never foreground/desktop); coordinates from `GetClientRect` + the HWND's logical layout; condition-poll waits; deterministic asserts (files, exit codes, window/class); validated `PrintWindow(PW_RENDERFULLCONTENT)` captures as numbered evidence, never the verdict; log in `build\qa\`.
