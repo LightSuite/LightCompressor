@@ -27,8 +27,8 @@ Tiny portable Win32 GUI + CLI compressor (C++17, MinGW-w64, static; system DLLs 
 ## DEV sandbox
 
 - Identity (`src\app_identity.h`): `LightCompressor-DEV.exe` (`-DEV.` name) or `--dev` (stripped before AUMID/mutex/data) selects DEV; abort if isolated config folder/mutex unresolved. DEV-only: `%APPDATA%\LightCompressor-DEV`, mutex `Local\LightCompressor-DEV.SingleInstance`, classes `LightCompressor-DEV.{MainWindow,OptionsWindow,AddArchive,ShellJob}`, AUMID `LightSuite.LightCompressor-DEV`, title suffix ` (DEV)`; prod unchanged.
-- Walls: `apply_state`/`apply_pending_associations` no-op in DEV (no shell/registry/MSIX writes); CLI write verbs refused (`main.cpp`); UI compress/extract/drag-temp writes need `lc_dev_write_allowed(path)` under absolute `LC_DEV_SANDBOX` root, unset/invalid refuses (fail closed); no elevation. `build.bat` copies `LightCompressor-DEV.exe` (warn-only if locked; never kill); one DEV, parent-launched (phase 2).
-- Harness (tests only): `LightCompressor-render.exe --render build\qa\renders` (48 PNG) or `--flows build\qa\flows [flow]` (fake state, PNG/step, `UX_STEP`); tests in `test_main.cpp`.
+- Walls: `apply_state`/`apply_pending_associations` no-op in DEV (no shell/registry/MSIX writes); CLI write verbs refused (`main.cpp`); UI compress/extract/drag-temp writes need `lc_dev_write_allowed(path)` under absolute `LC_DEV_SANDBOX` root, unset/invalid refuses (fail closed); no elevation. `build.bat` copies `LightCompressor-DEV.exe` (warn-only if locked; never kill).
+- Harness (tests only): `LightCompressor-render.exe --render build\qa\renders` (48 PNG) or `--flows build\qa\flows [flow]` (fake state, PNG/step, `UX_STEP`).
 
 ## Module map
 
