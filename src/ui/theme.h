@@ -15,9 +15,10 @@ struct Theme {
     COLORREF text2 = RGB(196, 196, 196);
     COLORREF accent = RGB(96, 205, 255);
     COLORREF accent_hover = RGB(110, 214, 255);
-    COLORREF accent_tint = RGB(74, 86, 94);
-    COLORREF accent_tint_hover = RGB(83, 102, 112);
-    COLORREF hover_accent = RGB(76, 85, 90);
+    COLORREF accent_pressed = RGB(84, 182, 230);
+    // No accent-tint/hover-accent tokens: backgrounds are neutral solids
+    // only; the accent appears solely as solid primary/checkbox/progress
+    // fills (accent_hover/accent_pressed darken/lighten that solid).
     COLORREF on_accent = RGB(0, 0, 0);
     COLORREF control = RGB(55, 55, 55);
     COLORREF hover = RGB(62, 62, 62);

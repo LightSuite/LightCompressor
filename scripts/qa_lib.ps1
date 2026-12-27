@@ -22,7 +22,9 @@ $script:QA_PASS = 0
 $script:QA_FAIL = 0
 
 function Qa-Start([string]$name) {
-    $script:QA_LOG = "$env:TEMP\lc-qa-$name.log"
+    $qaDir = Join-Path (Split-Path $PSScriptRoot -Parent) "build\qa"
+    if (-not (Test-Path $qaDir)) { New-Item -ItemType Directory -Force -Path $qaDir | Out-Null }
+    $script:QA_LOG = Join-Path $qaDir "lc-qa-$name.log"
     $script:QA_PASS = 0
     $script:QA_FAIL = 0
     "QA $name $(Get-Date -Format o)" | Out-File $script:QA_LOG -Encoding utf8

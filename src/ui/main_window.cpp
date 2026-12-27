@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cwchar>
 #include <cwctype>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <new>
@@ -17,6 +18,7 @@
 #include <shobjidl.h>
 #include <windowsx.h>
 
+#include "../app_identity.h"
 #include "../app_version.h"
 #include "options_window.h"
 
@@ -276,20 +278,27 @@ std::wstring format_duration(double seconds)
 std::wstring config_dir_path()
 {
     wchar_t buffer[MAX_PATH] = {};
-    if (!SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, buffer))
-        return buffer;
-    return join_path(buffer, L"LightCompressor");
+    // SHGetFolderPathW returns S_OK (0) on success; fail closed (empty) when
+    // %APPDATA% cannot be resolved so config never lands in a relative path.
+    if (SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, buffer) != S_OK || !buffer[0])
+        return {};
+    return join_path(buffer, lc_data_folder_name());
 }
 
 std::wstring config_file_path()
 {
-    return join_path(config_dir_path(), L"config.ini");
+    const std::wstring dir = config_dir_path();
+    if (dir.empty())
+        return {};
+    return join_path(dir, L"config.ini");
 }
 
 void save_config_atomic(const std::wstring& profile_text, bool use_zip,
                           const std::wstring& output_dir)
 {
     const std::wstring dir = config_dir_path();
+    if (dir.empty())
+        return;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     const std::wstring ini = config_file_path();
@@ -336,16 +345,28 @@ std::wstring first_component(const std::wstring& entry_name)
 }
 
 // Unique drag-out temp directory: %TEMP%\LightCompressorDrag\<pid>-<tick>\.
+// DEV sandbox: the same folder name is created inside the injected sandbox
+// root instead; no root => empty (fail closed, nothing extracted).
 std::wstring make_drag_temp_dir()
 {
-    wchar_t buffer[MAX_PATH] = {};
-    if (!GetTempPathW(MAX_PATH, buffer))
-        return {};
     wchar_t sub[96];
     swprintf(sub, sizeof(sub) / sizeof(sub[0]), L"LightCompressorDrag\\%lu-%llu",
              static_cast<unsigned long>(GetCurrentProcessId()),
              static_cast<unsigned long long>(GetTickCount64()));
-    const std::wstring dir = join_path(buffer, sub);
+    std::wstring dir;
+    if (lc_dev_mode()) {
+        const std::wstring& root = lc_dev_sandbox_root();
+        if (root.empty())
+            return {};
+        dir = join_path(root, sub);
+    } else {
+        wchar_t buffer[MAX_PATH] = {};
+        if (!GetTempPathW(MAX_PATH, buffer))
+            return {};
+        dir = join_path(buffer, sub);
+    }
+    if (!lc_dev_write_allowed(dir))
+        return {};
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     return ec ? std::wstring{} : dir;
@@ -578,7 +599,10 @@ bool MainWindow::create(HINSTANCE instance)
 {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    // CS_DBLCLKS: without it Windows never sends WM_LBUTTONDBLCLK for real
+    // mouse input (second click arrives as a plain WM_LBUTTONDOWN), so
+    // double-click navigation would be dead outside posted-message tests.
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = &MainWindow::window_proc;
     wc.hInstance = instance;
     // Window/taskbar icon (resource 101 in LightCompressor.rc): without this
@@ -589,7 +613,7 @@ bool MainWindow::create(HINSTANCE instance)
                                                GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     icon_ = wc.hIcon;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = kClassName;
+    wc.lpszClassName = lc_main_window_class_name();
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
 
@@ -599,6 +623,19 @@ bool MainWindow::create(HINSTANCE instance)
         dpi_ = 96;
     rebuild_fonts();
     load_config();
+    // Start browsing the last output folder (or the process folder).
+    {
+        std::error_code ec;
+        if (!output_dir_.empty() &&
+            std::filesystem::is_directory(output_dir_, ec)) {
+            current_dir_ = output_dir_;
+        } else {
+            current_dir_ = std::filesystem::current_path(ec).wstring();
+        }
+        while (current_dir_.size() > 3 && current_dir_.back() == L'\\')
+            current_dir_.pop_back();
+        refresh_folder_view();
+    }
 
     const int width = S(kLogicalWidth, dpi_);
     const int height = S(kLogicalHeight, dpi_);
@@ -608,8 +645,9 @@ bool MainWindow::create(HINSTANCE instance)
     RECT window_rect{0, 0, width, height};
     AdjustWindowRectEx(&window_rect, style, FALSE, 0);
 
-    const std::wstring title = std::wstring(L"LightCompressor v") + LIGHTCOMPRESSOR_VERSION_WIDE;
-    hwnd_ = CreateWindowExW(0, kClassName, title.c_str(), style,
+    const std::wstring title = std::wstring(L"LightCompressor v") +
+                               LIGHTCOMPRESSOR_VERSION_WIDE + lc_title_suffix();
+    hwnd_ = CreateWindowExW(0, lc_main_window_class_name(), title.c_str(), style,
                             CW_USEDEFAULT, CW_USEDEFAULT,
                             window_rect.right - window_rect.left,
                             window_rect.bottom - window_rect.top,
@@ -674,8 +712,75 @@ void MainWindow::apply_theme_mode()
 {
     theme_ = load_theme();
     apply_window_theme(hwnd_, theme_);
+    clear_icon_cache();
     if (hwnd_)
         InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+MainWindow::~MainWindow()
+{
+    clear_icon_cache();
+}
+
+void MainWindow::clear_icon_cache()
+{
+    for (auto& entry : icon_cache_) {
+        if (entry.second)
+            DestroyIcon(entry.second);
+    }
+    icon_cache_.clear();
+}
+
+HICON MainWindow::icon_for_name(const std::wstring& name, bool is_dir)
+{
+    // Keyed by extension (or "<dir>"/"<none>") so per-type icons are fetched
+    // once per DPI. Non-existent entries (archive contents) go through
+    // SHGFI_USEFILEATTRIBUTES with a dummy "x<ext>" name; an extension with
+    // no shell association (e.g. ".lcp" before registration) naturally
+    // falls back to the generic file/archive icon the shell returns.
+    const std::wstring ext = lower_ext(name);
+    const std::wstring key = is_dir ? L"<dir>" : (ext.empty() ? L"<none>" : ext);
+    const auto found = icon_cache_.find(key);
+    if (found != icon_cache_.end())
+        return found->second;
+    SHFILEINFOW info{};
+    const std::wstring dummy = L"x" + ext;
+    const DWORD attrs = is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    HICON icon = nullptr;
+    if (SHGetFileInfoW(dummy.c_str(), attrs, &info, sizeof(info),
+                       SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) &&
+        info.hIcon) {
+        icon = info.hIcon;
+    }
+    icon_cache_[key] = icon;
+    return icon;
+}
+
+HICON MainWindow::icon_for_path(const std::wstring& path, bool is_dir)
+{
+    if (!is_dir)
+        return icon_for_name(path, false);
+    // Folders: the generic folder icon is shared ("<dir>"), but drive roots
+    // and other special folders keep their shell icon via the real path.
+    const bool is_root = path.size() <= 3 &&
+                         ((path.size() == 3 && path[1] == L':') || path == L"\\");
+    if (!is_root)
+        return icon_for_name(path, true);
+    std::wstring key = path;
+    for (wchar_t& c : key)
+        c = static_cast<wchar_t>(towlower(c));
+    const auto found = icon_cache_.find(key);
+    if (found != icon_cache_.end())
+        return found->second;
+    SHFILEINFOW info{};
+    HICON icon = nullptr;
+    if (SHGetFileInfoW(path.c_str(), 0, &info, sizeof(info),
+                       SHGFI_ICON | SHGFI_SMALLICON) &&
+        info.hIcon) {
+        icon = info.hIcon;
+    }
+    icon_cache_[key] = icon;
+    return icon;
 }
 
 // ---- Layout (logical px, scaled by S) -------------------------------------
@@ -695,9 +800,9 @@ void MainWindow::apply_theme_mode()
 
 namespace {
 // Table columns (logical x, inner column 32..688):
-//   Compress: Name (icon 40..56, text 60..336) | Size 344..432 (right) |
-//     Type 440..548 | Modified 556..648 | remove 656..684
-//   Browse: Name (icon 40..56, text 60..236) | Size 244..324 (right) |
+//   Compress: Name (checkbox 36..54, icon 60..76, text 82..336) |
+//     Size 344..432 (right) | Type 440..548 | Modified 556..648 | remove 656..684
+//   Browse: Name (icon 60..76, text 82..236) | Size 244..324 (right) |
 //     Packed 332..412 (right) | Type 420..520 | Modified 528..620 |
 //     CRC32 628..688 (right)
 constexpr int kRowHeight = 32;
@@ -781,9 +886,14 @@ MainWindow::Layout MainWindow::layout() const
         }
     }
 
-    lay.path_bar = logical_rect(dpi_, inner_l, 92, inner_r, 124);
-    if (browse_mode())
-        lay.btn_up = logical_rect(dpi_, inner_l + 4, 95, inner_l + 76, 121);
+    // Explorer-style: the Up chip sits OUTSIDE/left of the pill address
+    // bar (neutral toolbar button), with an 8px gap; the pill starts after
+    // it so segments can never slide under the chip.
+    const bool show_up = (browse_mode() && !browse_prefix_.empty()) ||
+                         (!browse_mode() && !folder_at_root());
+    if (show_up)
+        lay.btn_up = logical_rect(dpi_, inner_l, 95, inner_l + 72, 121);
+    lay.path_bar = logical_rect(dpi_, inner_l + (show_up ? 80 : 0), 92, inner_r, 124);
 
     lay.list_card = logical_rect(dpi_, inner_l, 132, inner_r, H - 92);
     lay.col_header = logical_rect(dpi_, 32, 144, W - 32, 164);
@@ -808,15 +918,16 @@ RECT MainWindow::row_rect(int visible_index) const
 {
     const Layout lay = layout();
     const int top = rect_top_logical(lay.rows_area, dpi_) + visible_index * kRowPitch;
-    return logical_rect(dpi_, 32, top, lay.rows_area.right, top + kRowHeight);
+    const int right = MulDiv(lay.rows_area.right, 96, dpi_);
+    return logical_rect(dpi_, 32, top, right, top + kRowHeight);
 }
 
 RECT MainWindow::row_remove_rect(int visible_index) const
 {
     const Layout lay = layout();
     const int top = rect_top_logical(lay.rows_area, dpi_) + visible_index * kRowPitch;
-    return logical_rect(dpi_, lay.rows_area.right - 32, top + 2,
-                        lay.rows_area.right - 4, top + 30);
+    const int right = MulDiv(lay.rows_area.right, 96, dpi_);
+    return logical_rect(dpi_, right - 32, top + 2, right - 4, top + 30);
 }
 
 int MainWindow::visible_row_count() const
@@ -829,7 +940,7 @@ int MainWindow::visible_row_count() const
 int MainWindow::active_count() const
 {
     return browse_mode() ? static_cast<int>(browse_view_entries_.size())
-                         : static_cast<int>(items_.size());
+                         : static_cast<int>(folder_rows_.size());
 }
 
 int& MainWindow::active_scroll()
@@ -891,7 +1002,10 @@ void MainWindow::pick_and_add_files()
 
 void MainWindow::add_paths(const std::vector<std::wstring>& paths)
 {
+    if (running_)
+        return;
     bool changed = false;
+    std::wstring first_parent;
     for (const std::wstring& path : paths) {
         if (path.empty() || path.size() >= MAX_PATH)
             continue;
@@ -916,6 +1030,14 @@ void MainWindow::add_paths(const std::vector<std::wstring>& paths)
         item.is_archive = !item.is_dir && looks_like_archive(path);
         items_.push_back(std::move(item));
         changed = true;
+        if (first_parent.empty())
+            first_parent = parent_dir(path);
+    }
+    if (changed && !browse_mode() && !first_parent.empty() &&
+        _wcsicmp(first_parent.c_str(), current_dir_.c_str()) != 0) {
+        // Follow staged files: browse their folder (staging from other
+        // folders is preserved in items_).
+        navigate_folder(first_parent);
     }
     if (changed) {
         if (selected_index_ < 0 && !items_.empty())
@@ -923,8 +1045,9 @@ void MainWindow::add_paths(const std::vector<std::wstring>& paths)
         if (!output_dir_.empty()) {
             // Keep the persisted output dir; derivation falls back to it.
         }
-        if (scroll_offset_ > static_cast<int>(items_.size()))
-            scroll_offset_ = std::max(0, static_cast<int>(items_.size()) - 1);
+        // scroll_offset_ is the FOLDER view scroll; staging never shrinks it.
+        if (scroll_offset_ > static_cast<int>(folder_rows_.size()))
+            scroll_offset_ = std::max(0, static_cast<int>(folder_rows_.size()) - 1);
         set_status(std::to_wstring(items_.size()) + L" item(s) ready.",
                    false);
         if (hwnd_)
@@ -943,21 +1066,493 @@ void MainWindow::remove_item(int index)
                               : std::min(index, static_cast<int>(items_.size()) - 1);
     else if (selected_index_ > index)
         --selected_index_;
-    if (scroll_offset_ >= static_cast<int>(items_.size()) &&
-        scroll_offset_ > 0)
-        --scroll_offset_;
     if (hwnd_)
         InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::clear_items()
 {
+    if (running_)
+        return;
     items_.clear();
     selected_index_ = -1;
     scroll_offset_ = 0;
     set_status(L"List cleared.", false);
     if (hwnd_)
         InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// ---- Folder browsing ---------------------------------------------------------
+
+bool MainWindow::folder_at_root() const
+{
+    if (current_dir_.empty())
+        return true;
+    std::wstring dir = current_dir_;
+    while (dir.size() > 3 && dir.back() == L'\\')
+        dir.pop_back();
+    if (dir.size() <= 3 && dir.size() >= 2 && dir[1] == L':')
+        return true;
+    return parent_dir(dir) == dir;
+}
+
+static std::int64_t filetime_to_unix(const FILETIME& ft)
+{
+    const std::int64_t v =
+        (static_cast<std::int64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const std::int64_t epoch = 11644473600LL * 10000000LL;
+    return v > epoch ? (v - epoch) / 10000000LL : 0;
+}
+
+static std::wstring lower_of(const std::wstring& s)
+{
+    std::wstring out = s;
+    for (wchar_t& c : out)
+        c = static_cast<wchar_t>(towlower(c));
+    return out;
+}
+
+void MainWindow::refresh_folder_view()
+{
+    folder_rows_.clear();
+    if (current_dir_.empty())
+        return;
+    std::vector<FolderRow> dirs;
+    std::vector<FolderRow> rest;
+    WIN32_FIND_DATAW data{};
+    const std::wstring pattern = join_path(current_dir_, L"*");
+    HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+    if (find != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0)
+                continue;
+            if (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)
+                continue;
+            if (data.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM)
+                continue;
+            FolderRow row;
+            row.name = data.cFileName;
+            row.path = join_path(current_dir_, row.name);
+            const bool is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            row.size = is_dir ? 0
+                              : (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32 |
+                                 data.nFileSizeLow);
+            row.modified_unix = filetime_to_unix(data.ftLastWriteTime);
+            row.modified = format_modified(row.path);
+            if (is_dir) {
+                row.kind = FolderRowKind::Folder;
+                dirs.push_back(std::move(row));
+            } else {
+                row.is_archive = looks_like_archive(row.path);
+                row.kind = row.is_archive ? FolderRowKind::Archive : FolderRowKind::File;
+                rest.push_back(std::move(row));
+            }
+        } while (FindNextFileW(find, &data));
+        FindClose(find);
+    }
+    auto key_cmp = [&](const FolderRow& a, const FolderRow& b) {
+        int cmp = 0;
+        switch (sort_key_) {
+        case SortKey::Size:
+            cmp = a.size < b.size ? -1 : (a.size > b.size ? 1 : 0);
+            break;
+        case SortKey::Date:
+            cmp = a.modified_unix < b.modified_unix ? -1
+                : (a.modified_unix > b.modified_unix ? 1 : 0);
+            break;
+        case SortKey::Type: {
+            const std::wstring ta = type_label(a.kind == FolderRowKind::Folder,
+                                               a.is_archive, a.path);
+            const std::wstring tb = type_label(b.kind == FolderRowKind::Folder,
+                                               b.is_archive, b.path);
+            cmp = lower_of(ta).compare(lower_of(tb));
+            break;
+        }
+        case SortKey::Name:
+        default:
+            cmp = lower_of(a.name).compare(lower_of(b.name));
+            break;
+        }
+        if (cmp == 0)
+            cmp = lower_of(a.name).compare(lower_of(b.name));
+        return sort_ascending_ ? cmp < 0 : cmp > 0;
+    };
+    std::sort(dirs.begin(), dirs.end(), key_cmp);
+    std::sort(rest.begin(), rest.end(), key_cmp);
+    if (!folder_at_root()) {
+        FolderRow up;
+        up.kind = FolderRowKind::Up;
+        up.name = L"..";
+        up.path = parent_dir(current_dir_);
+        folder_rows_.push_back(std::move(up));
+    }
+    folder_rows_.insert(folder_rows_.end(), dirs.begin(), dirs.end());
+    folder_rows_.insert(folder_rows_.end(), rest.begin(), rest.end());
+    // Row indexes change meaning across a rebuild (navigation/sort), so the
+    // selection set is rebuilt empty rather than pointing at wrong rows.
+    folder_selected_flags_.assign(folder_rows_.size(), 0);
+    folder_anchor_ = -1;
+    if (folder_selected_ >= static_cast<int>(folder_rows_.size()))
+        folder_selected_ = folder_rows_.empty() ? -1
+                                                : static_cast<int>(folder_rows_.size()) - 1;
+    if (scroll_offset_ > static_cast<int>(folder_rows_.size()))
+        scroll_offset_ = std::max(0, static_cast<int>(folder_rows_.size()) - 1);
+}
+
+std::wstring MainWindow::folder_summary_text() const
+{
+    std::uint64_t folders = 0, files = 0, bytes = 0;
+    for (const FolderRow& r : folder_rows_) {
+        if (r.kind == FolderRowKind::Folder)
+            ++folders;
+        else if (r.kind == FolderRowKind::File || r.kind == FolderRowKind::Archive) {
+            ++files;
+            bytes += r.size;
+        }
+    }
+    return L"Total " + std::to_wstring(folders) +
+           (folders == 1 ? L" folder and " : L" folders and ") +
+           std::to_wstring(files) + (files == 1 ? L" file · " : L" files · ") +
+           format_size(bytes);
+}
+
+void MainWindow::navigate_folder(const std::wstring& dir_in)
+{
+    std::wstring dir = dir_in;
+    while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/'))
+        dir.pop_back();
+    for (wchar_t& c : dir)
+        if (c == L'/')
+            c = L'\\';
+    if (dir.empty())
+        return;
+    const DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        set_status(L"Folder not found: " + dir, true);
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    current_dir_ = dir;
+    folder_selected_ = -1;
+    folder_anchor_ = -1;
+    folder_selected_flags_.clear();
+    scroll_offset_ = 0;
+    refresh_folder_view();
+    set_status(items_.empty() ? folder_summary_text()
+                              : std::to_wstring(items_.size()) + L" item(s) ready.",
+               false);
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::folder_go_up()
+{
+    if (!folder_at_root())
+        navigate_folder(parent_dir(current_dir_));
+}
+
+int MainWindow::staged_index_of(const std::wstring& path) const
+{
+    for (int i = 0; i < static_cast<int>(items_.size()); ++i)
+        if (_wcsicmp(items_[i].path.c_str(), path.c_str()) == 0)
+            return i;
+    return -1;
+}
+
+bool MainWindow::row_is_staged(const std::wstring& path) const
+{
+    return staged_index_of(path) >= 0;
+}
+
+void MainWindow::toggle_staged_row(int row)
+{
+    if (row < 0 || row >= static_cast<int>(folder_rows_.size()))
+        return;
+    const FolderRow& r = folder_rows_[row];
+    if (r.kind == FolderRowKind::Up)
+        return;
+    const std::wstring path = r.path;
+    const int idx = staged_index_of(path);
+    // Checkbox clicks toggle staging ONLY; the selection highlight and the
+    // focus row are deliberately left untouched.
+    if (idx >= 0) {
+        remove_item(idx);
+        set_status(items_.empty() ? folder_summary_text()
+                                  : std::to_wstring(items_.size()) + L" item(s) ready.",
+                   false);
+    } else {
+        add_paths({path});
+        const int ni = staged_index_of(path);
+        if (ni >= 0)
+            selected_index_ = ni;
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+// ---- Selection model (Explorer/WinRAR parity) --------------------------------
+// Selection (highlight) and staging (items_) are independent: plain click
+// selects, Ctrl+click toggles selection, Shift+click extends from the
+// anchor, and only the checkbox square / Space / "Add files to archive"
+// ever touch staging.
+
+bool MainWindow::folder_row_selected(int row) const
+{
+    return row >= 0 && row < static_cast<int>(folder_selected_flags_.size()) &&
+           folder_selected_flags_[row] != 0;
+}
+
+bool MainWindow::folder_has_selection() const
+{
+    for (char f : folder_selected_flags_)
+        if (f)
+            return true;
+    return false;
+}
+
+void MainWindow::folder_select_only(int row)
+{
+    folder_selected_flags_.assign(folder_rows_.size(), 0);
+    if (row >= 0 && row < static_cast<int>(folder_rows_.size()))
+        folder_selected_flags_[row] = 1;
+    folder_selected_ = row;
+    folder_anchor_ = row;
+}
+
+void MainWindow::folder_select_range(int lo, int hi, bool clear_first)
+{
+    if (folder_selected_flags_.size() != folder_rows_.size())
+        folder_selected_flags_.assign(folder_rows_.size(), 0);
+    if (clear_first)
+        std::fill(folder_selected_flags_.begin(), folder_selected_flags_.end(), 0);
+    lo = std::max(0, std::min(lo, static_cast<int>(folder_rows_.size()) - 1));
+    hi = std::max(0, std::min(hi, static_cast<int>(folder_rows_.size()) - 1));
+    for (int r = std::min(lo, hi); r <= std::max(lo, hi); ++r)
+        folder_selected_flags_[r] = 1;
+    folder_selected_ = hi;
+}
+
+int MainWindow::folder_target_row() const
+{
+    for (int i = 0; i < static_cast<int>(folder_selected_flags_.size()); ++i)
+        if (folder_selected_flags_[i])
+            return i;
+    return folder_selected_;
+}
+
+std::vector<std::wstring> MainWindow::folder_selection_paths() const
+{
+    std::vector<std::wstring> out;
+    for (int i = 0; i < static_cast<int>(folder_rows_.size()); ++i) {
+        if (folder_row_selected(i) && folder_rows_[i].kind != FolderRowKind::Up)
+            out.push_back(folder_rows_[i].path);
+    }
+    return out;
+}
+
+void MainWindow::stage_folder_selection()
+{
+    std::vector<std::wstring> paths = folder_selection_paths();
+    if (paths.empty()) {
+        const int t = folder_target_row();
+        if (t >= 0 && t < static_cast<int>(folder_rows_.size()) &&
+            folder_rows_[t].kind != FolderRowKind::Up)
+            paths.push_back(folder_rows_[t].path);
+    }
+    if (!paths.empty())
+        add_paths(paths);
+}
+
+RECT MainWindow::row_checkbox_rect(int row) const
+{
+    const int v = row - active_scroll();
+    const int row_top = rect_top_logical(row_rect(v), dpi_);
+    return logical_rect(dpi_, 36, row_top + (kRowHeight - 18) / 2, 54,
+                        row_top + (kRowHeight + 18) / 2);
+}
+
+int MainWindow::nearest_row_at(POINT pt) const
+{
+    const Layout lay = layout();
+    if (active_count() == 0 || !pt_in(lay.rows_area, pt))
+        return -1;
+    const int local_y = pt.y - lay.rows_area.top;
+    const int row_pitch = S(kRowPitch, dpi_);
+    const int index = active_scroll() + local_y / row_pitch;
+    return std::clamp(index, 0, active_count() - 1);
+}
+
+void MainWindow::browse_select_only(int row)
+{
+    std::fill(browse_selected_.begin(), browse_selected_.end(), 0);
+    for (int e : browse_entries_for_row(row)) {
+        if (e >= 0 && e < static_cast<int>(browse_selected_.size()))
+            browse_selected_[e] = 1;
+    }
+    browse_anchor_ = row;
+}
+
+void MainWindow::folder_activate_row(int row)
+{
+    if (row < 0 || row >= static_cast<int>(folder_rows_.size()))
+        return;
+    const FolderRow& r = folder_rows_[row];
+    if (r.kind == FolderRowKind::Up || r.kind == FolderRowKind::Folder)
+        navigate_folder(r.path);
+    else if (r.kind == FolderRowKind::Archive)
+        open_archive(r.path);
+    else
+        ShellExecuteW(hwnd_, L"open", r.path.c_str(), nullptr, nullptr,
+                      SW_SHOWNORMAL);
+}
+
+void MainWindow::browse_activate_row(int row)
+{
+    if (row < 0 || row >= static_cast<int>(browse_view_entries_.size()))
+        return;
+    if (browse_view_is_dir_[row]) {
+        browse_descend(browse_view_names_[row]);
+        return;
+    }
+    // View: temp-extract this entry alone and open it, preserving the
+    // caller's multi-selection around the temporary single selection.
+    const std::vector<char> before = browse_selected_;
+    browse_select_only(row);
+    std::vector<std::wstring> tops;
+    const bool ok = extract_selected_to_temp(tops);
+    browse_selected_ = before;
+    if (!ok) {
+        set_status(L"Could not extract this entry to view.", true);
+    } else {
+        for (const std::wstring& p : tops)
+            ShellExecuteW(hwnd_, L"open", p.c_str(), nullptr, nullptr,
+                          SW_SHOWNORMAL);
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ensure_staged_row(int row)
+{
+    if (row < 0 || row >= static_cast<int>(folder_rows_.size()))
+        return;
+    const FolderRow& r = folder_rows_[row];
+    if (r.kind == FolderRowKind::Up || row_is_staged(r.path))
+        return;
+    add_paths({r.path});
+    const int ni = staged_index_of(r.path);
+    if (ni >= 0)
+        selected_index_ = ni;
+}
+
+std::vector<MainWindow::PathSegment> MainWindow::path_segments() const
+{
+    std::vector<PathSegment> segs;
+    if (browse_mode() || current_dir_.empty())
+        return segs;
+    const int dpi = dpi_ > 0 ? dpi_ : 96;
+    const Layout lay = layout();
+    // Segments start AFTER the Up chip (>=8px gap) or after the folder icon
+    // slot at the left edge; they never slide under the chip. The paint code
+    // draws a "›" separator BETWEEN segments (labels carry no backslash).
+    // Inside the pill, after the folder glyph slot (pill_left + 36); the
+    // Up chip is outside the pill so it can never overlap a segment.
+    const int start_x = MulDiv(lay.path_bar.left, 96, dpi) + 36;
+    const int right_logical = MulDiv(lay.path_bar.right, 96, dpi) - 12;
+    // Split into cumulative components ("C:", "C:\Users", ...); labels are
+    // the bare components, targets keep the trailing-backslash form.
+    std::vector<std::pair<std::wstring, std::wstring>> parts;  // label, cumulative
+    std::wstring cur;
+    size_t i = 0;
+    if (current_dir_.size() >= 2 && current_dir_[1] == L':') {
+        cur = current_dir_.substr(0, 2) + L"\\";
+        parts.emplace_back(current_dir_.substr(0, 2), cur);
+        i = 2;
+        while (i < current_dir_.size() && current_dir_[i] == L'\\')
+            ++i;
+    }
+    while (i < current_dir_.size()) {
+        const size_t slash = current_dir_.find(L'\\', i);
+        const std::wstring comp =
+            current_dir_.substr(i, slash == std::wstring::npos ? slash : slash - i);
+        if (!comp.empty()) {
+            if (cur.empty() || cur.back() != L'\\')
+                cur += L'\\';
+            cur += comp;
+            parts.emplace_back(comp, cur + L"\\");
+        }
+        if (slash == std::wstring::npos)
+            break;
+        i = slash + 1;
+    }
+    const int pad = S(4, dpi);
+    const int sep_w = text_measure(font_label_, L" \u203A ").cx;
+    auto seg_width_px = [&](const std::wstring& label) {
+        int w = text_measure(font_label_, label.c_str()).cx + pad * 2;
+        if (w <= 0)
+            w = S(32, dpi) + static_cast<int>(label.size()) * S(7, dpi);
+        return w;
+    };
+    // Ellipsization: if the full breadcrumb does not fit, drop leading
+    // segments behind a "…" segment and keep the trailing (deepest) ones
+    // that fit. Paint and hit-testing share this same segment list, so the
+    // drawn rects are always the clickable rects.
+    size_t first_shown = 0;
+    {
+        const int avail_px = S(right_logical - start_x, dpi);
+        int total = 0;
+        for (size_t n = 0; n < parts.size(); ++n) {
+            total += seg_width_px(parts[n].first);
+            if (n + 1 < parts.size())
+                total += sep_w;
+        }
+        if (total > avail_px && parts.size() > 1) {
+            int used = seg_width_px(L"…") + sep_w;
+            size_t keep_from = parts.size();
+            for (size_t n = parts.size(); n-- > 0;) {
+                const int w = seg_width_px(parts[n].first);
+                const int extra = (keep_from < parts.size() ? sep_w : 0) + w;
+                if (used + extra > avail_px)
+                    break;
+                used += extra;
+                keep_from = n;
+            }
+            first_shown = keep_from < parts.size() ? keep_from : parts.size() - 1;
+        }
+    }
+    int x = start_x;
+    auto emit = [&](const std::wstring& label, const std::wstring& target,
+                    bool last) {
+        int w = seg_width_px(label);
+        // A single over-long segment at minimum width: ellipsize its label
+        // to the available width instead of overflowing the path bar.
+        const int avail_px = S(right_logical - x, dpi);
+        std::wstring shown = label;
+        if (w > avail_px && avail_px > pad * 2) {
+            while (!shown.empty() && seg_width_px(shown + L"…") > avail_px)
+                shown.pop_back();
+            shown += L"…";
+            w = seg_width_px(shown);
+        }
+        PathSegment seg;
+        seg.rect = logical_rect(dpi, x, 92, x + MulDiv(w, 96, dpi), 124);
+        seg.target = target;
+        seg.label = shown;
+        segs.push_back(std::move(seg));
+        x += MulDiv(w, 96, dpi);
+        if (!last)
+            x += MulDiv(sep_w, 96, dpi);
+    };
+    if (first_shown > 0) {
+        emit(L"…", parts[first_shown].second, first_shown + 1 >= parts.size());
+        for (size_t n = first_shown; n < parts.size(); ++n)
+            emit(parts[n].first, parts[n].second, n + 1 >= parts.size());
+    } else {
+        for (size_t n = 0; n < parts.size(); ++n)
+            emit(parts[n].first, parts[n].second, n + 1 >= parts.size());
+    }
+    return segs;
 }
 
 namespace {
@@ -1026,6 +1621,19 @@ std::wstring MainWindow::selected_archive_path() const
     if (selected_index_ >= 0 && selected_index_ < static_cast<int>(items_.size()) &&
         items_[selected_index_].is_archive)
         return items_[selected_index_].path;
+    // Fallback when nothing suitable is staged: the archive under the
+    // folder selection (first selected archive row, else the focus row).
+    if (!browse_mode()) {
+        for (int i = 0; i < static_cast<int>(folder_rows_.size()); ++i) {
+            if (folder_row_selected(i) &&
+                folder_rows_[i].kind == FolderRowKind::Archive)
+                return folder_rows_[i].path;
+        }
+        const int t = folder_selected_;
+        if (t >= 0 && t < static_cast<int>(folder_rows_.size()) &&
+            folder_rows_[t].kind == FolderRowKind::Archive)
+            return folder_rows_[t].path;
+    }
     return archive_path_for_extract();
 }
 
@@ -1065,6 +1673,13 @@ bool MainWindow::open_archive(const std::wstring& archive)
         browse_entries_.push_back(std::move(item));
     }
     browse_archive_ = archive;
+    {
+        const std::wstring parent = parent_dir(archive);
+        if (!parent.empty()) {
+            current_dir_ = parent;
+            refresh_folder_view();
+        }
+    }
     browse_selected_.assign(browse_entries_.size(), 0);
     browse_anchor_ = -1;
     browse_scroll_ = 0;
@@ -1091,6 +1706,24 @@ std::wstring normalized_entry_name(std::wstring s)
 }
 
 }  // namespace
+
+std::vector<int> MainWindow::browse_entries_for_row(int row) const
+{
+    std::vector<int> out;
+    if (row < 0 || row >= static_cast<int>(browse_view_entries_.size()))
+        return out;
+    const int ei = browse_view_entries_[row];
+    if (ei >= 0) {
+        out.push_back(ei);
+        return out;
+    }
+    const std::wstring pre = browse_prefix_ + browse_view_names_[row] + L"/";
+    for (int i = 0; i < static_cast<int>(browse_entries_.size()); ++i) {
+        if (normalized_entry_name(browse_entries_[i].name).rfind(pre, 0) == 0)
+            out.push_back(i);
+    }
+    return out;
+}
 
 void MainWindow::refresh_browse_view()
 {
@@ -1172,7 +1805,11 @@ void MainWindow::browse_descend(const std::wstring& segment)
 
 void MainWindow::close_browse()
 {
+    const std::wstring archive_parent = parent_dir(browse_archive_);
     mode_ = ViewMode::Compress;
+    if (!archive_parent.empty())
+        current_dir_ = archive_parent;
+    refresh_folder_view();
     browse_archive_.clear();
     browse_entries_.clear();
     browse_selected_.clear();
@@ -1183,8 +1820,12 @@ void MainWindow::close_browse()
     browse_view_names_.clear();
     browse_view_is_dir_.clear();
     drag_armed_ = false;
-    set_status(items_.empty() ? L"Ready" : std::to_wstring(items_.size()) +
-                                               L" item(s) ready.",
+    drag_select_active_ = false;
+    drag_select_add_ = false;
+    drag_select_anchor_ = -1;
+    hover_row_ = -1;
+    set_status(items_.empty() ? folder_summary_text()
+                              : std::to_wstring(items_.size()) + L" item(s) ready.",
                false);
     if (hwnd_)
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1325,6 +1966,412 @@ void MainWindow::start_drag_out()
         InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+namespace {
+
+struct CtxItemData {
+    std::wstring label;
+    std::wstring accel;
+    bool checked = false;
+};
+
+} // namespace
+
+bool MainWindow::extract_selected_to_temp(std::vector<std::wstring>& top_paths)
+{
+    top_paths.clear();
+    if (!browse_mode() || browse_archive_.empty())
+        return false;
+    const std::vector<std::wstring> names = selected_entry_names();
+    if (names.empty())
+        return false;
+    const std::wstring temp_dir = make_drag_temp_dir();
+    if (temp_dir.empty())
+        return false;
+    lc::JobOptions opts;
+    opts.archive_path = browse_archive_;
+    opts.dest_dir = temp_dir;
+    std::wstring error;
+    const lc::ProgressFn no_progress = [](const lc::Progress&) { return true; };
+    if (!lc::extract_entries(opts, names, no_progress, error))
+        return false;
+    for (const std::wstring& name : names) {
+        const std::wstring full = join_path(temp_dir, first_component(name));
+        if (std::find(top_paths.begin(), top_paths.end(), full) == top_paths.end())
+            top_paths.push_back(full);
+    }
+    return !top_paths.empty();
+}
+
+bool MainWindow::copy_text_to_clipboard(const std::wstring& text)
+{
+    if (!OpenClipboard(hwnd_))
+        return false;
+    EmptyClipboard();
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
+    bool ok = false;
+    if (memory) {
+        auto* data = static_cast<wchar_t*>(GlobalLock(memory));
+        if (data) {
+            memcpy(data, text.c_str(), (text.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(memory);
+            ok = SetClipboardData(CF_UNICODETEXT, memory) != nullptr;
+        }
+        if (!ok)
+            GlobalFree(memory);
+    }
+    CloseClipboard();
+    return ok;
+}
+
+bool MainWindow::copy_files_to_clipboard(const std::vector<std::wstring>& paths)
+{
+    if (paths.empty() || !OpenClipboard(hwnd_))
+        return false;
+    EmptyClipboard();
+    size_t bytes = sizeof(DROPFILES);
+    for (const std::wstring& p : paths)
+        bytes += (p.size() + 1) * sizeof(wchar_t);
+    bytes += sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    bool ok = false;
+    if (memory) {
+        auto* files = static_cast<DROPFILES*>(GlobalLock(memory));
+        if (files) {
+            files->pFiles = sizeof(DROPFILES);
+            files->fWide = TRUE;
+            wchar_t* cursor = reinterpret_cast<wchar_t*>(
+                reinterpret_cast<BYTE*>(files) + sizeof(DROPFILES));
+            for (const std::wstring& p : paths) {
+                memcpy(cursor, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+                cursor += p.size() + 1;
+            }
+            *cursor = L'\0';
+            GlobalUnlock(memory);
+            ok = SetClipboardData(CF_HDROP, memory) != nullptr;
+        }
+        if (!ok)
+            GlobalFree(memory);
+    }
+    CloseClipboard();
+    return ok;
+}
+
+void MainWindow::ctx_run()
+{
+    if (running_)
+        return;
+    if (browse_mode()) {
+        if (!selected_entry_names().empty()) {
+            ctx_view_file();
+            return;
+        }
+        set_status(L"Select a file to run.", true);
+    } else {
+        const int target = folder_target_row();
+        if (target < 0 || target >= static_cast<int>(folder_rows_.size())) {
+            set_status(L"Select a file first.", true);
+        } else {
+            const FolderRow& r = folder_rows_[target];
+            if (r.kind == FolderRowKind::Up || r.kind == FolderRowKind::Folder)
+                navigate_folder(r.path);
+            else if (r.kind == FolderRowKind::Archive)
+                open_archive(r.path);
+            else
+                ShellExecuteW(hwnd_, L"open", r.path.c_str(), nullptr, nullptr,
+                              SW_SHOWNORMAL);
+            return;
+        }
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ctx_view_file()
+{
+    if (running_)
+        return;
+    if (browse_mode()) {
+        std::vector<std::wstring> tops;
+        if (!extract_selected_to_temp(tops)) {
+            set_status(L"Select an entry to view.", true);
+        } else {
+            for (const std::wstring& p : tops)
+                ShellExecuteW(hwnd_, L"open", p.c_str(), nullptr, nullptr,
+                              SW_SHOWNORMAL);
+            return;
+        }
+    } else if (folder_target_row() >= 0 &&
+               folder_target_row() < static_cast<int>(folder_rows_.size())) {
+        const FolderRow& r = folder_rows_[folder_target_row()];
+        if (r.kind == FolderRowKind::Up || r.kind == FolderRowKind::Folder) {
+            navigate_folder(r.path);
+            return;
+        }
+        if (r.kind == FolderRowKind::Archive) {
+            open_archive(r.path);
+            return;
+        }
+        // View a copy from a temp folder (read-only semantics).
+        const std::wstring temp_dir = make_drag_temp_dir();
+        if (!temp_dir.empty()) {
+            const std::wstring copy = join_path(temp_dir, r.name);
+            if (CopyFileW(r.path.c_str(), copy.c_str(), TRUE)) {
+                ShellExecuteW(hwnd_, L"open", copy.c_str(), nullptr, nullptr,
+                              SW_SHOWNORMAL);
+                return;
+            }
+        }
+        ShellExecuteW(hwnd_, L"open", r.path.c_str(), nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        return;
+    } else {
+        set_status(L"Select a file to view.", true);
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ctx_select_all()
+{
+    if (running_)
+        return;
+    if (browse_mode()) {
+        std::fill(browse_selected_.begin(), browse_selected_.end(), 1);
+        set_status(std::to_wstring(browse_entries_.size()) + L" entries selected.", false);
+    } else {
+        // Ctrl+A selects ROWS (highlight only); staging is untouched.
+        folder_selected_flags_.assign(folder_rows_.size(), 1);
+        if (!folder_rows_.empty() && folder_selected_ < 0)
+            folder_selected_ = 0;
+        set_status(std::to_wstring(folder_rows_.size()) + L" rows selected.", false);
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ctx_copy_files()
+{
+    if (running_)
+        return;
+    bool ok = false;
+    if (browse_mode()) {
+        std::vector<std::wstring> tops;
+        ok = extract_selected_to_temp(tops) && copy_files_to_clipboard(tops);
+        if (!ok)
+            set_status(L"Select an entry to copy.", true);
+    } else if (!folder_selection_paths().empty() ||
+               (folder_target_row() >= 0 &&
+                folder_target_row() < static_cast<int>(folder_rows_.size()) &&
+                folder_rows_[folder_target_row()].kind != FolderRowKind::Up)) {
+        std::vector<std::wstring> paths = folder_selection_paths();
+        if (paths.empty())
+            paths.push_back(folder_rows_[folder_target_row()].path);
+        ok = copy_files_to_clipboard(paths);
+        if (!ok)
+            set_status(L"Could not copy the file.", true);
+    } else {
+        set_status(L"Select a file first.", true);
+    }
+    if (ok)
+        set_status(L"Copied to clipboard.", false);
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ctx_copy_names()
+{
+    if (running_)
+        return;
+    std::wstring text;
+    if (browse_mode()) {
+        const std::vector<std::wstring> names = selected_entry_names();
+        for (const std::wstring& n : names)
+            text += n + L"\r\n";
+        if (text.empty() && browse_archive_.empty() == false) {
+            // Fall back to the currently viewed rows' entry names.
+            for (int e : browse_view_entries_)
+                if (e >= 0)
+                    text += browse_entries_[e].name + L"\r\n";
+        }
+    } else if (!folder_selection_paths().empty()) {
+        for (const std::wstring& p : folder_selection_paths())
+            text += p + L"\r\n";
+    } else if (folder_target_row() >= 0 &&
+               folder_target_row() < static_cast<int>(folder_rows_.size())) {
+        text = folder_rows_[folder_target_row()].path + L"\r\n";
+    } else {
+        for (const ListItem& item : items_)
+            text += item.path + L"\r\n";
+    }
+    if (text.empty()) {
+        set_status(L"Nothing to copy.", true);
+    } else if (copy_text_to_clipboard(text)) {
+        set_status(L"Copied full names to clipboard.", false);
+    } else {
+        set_status(L"Could not copy the names.", true);
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ctx_add_to_archive()
+{
+    if (running_)
+        return;
+    if (browse_mode()) {
+        set_status(L"Already inside an archive — close it to add files.", true);
+    } else {
+        // Selection feeds staging here (and only here / checkbox / Space):
+        // stage the selected rows (or the focus row), then open the dialog.
+        stage_folder_selection();
+        if (items_.empty())
+            set_status(L"Select a file to add to an archive.", true);
+        else if (show_compress_dialog())
+            start_compress();
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::ctx_delete_selection()
+{
+    if (running_)
+        return;
+    if (browse_mode()) {
+        // Remove-from-staging only: deselect (never touches disk).
+        std::fill(browse_selected_.begin(), browse_selected_.end(), 0);
+        browse_anchor_ = -1;
+        set_status(L"Selection cleared.", false);
+    } else if (folder_target_row() >= 0 ||
+               folder_has_selection()) {
+        // Unstage every staged row in the selection (or the focus row when
+        // nothing is selected). Never touches disk.
+        std::vector<int> staged;
+        for (int i = 0; i < static_cast<int>(folder_rows_.size()); ++i) {
+            const bool in_scope =
+                folder_has_selection() ? folder_row_selected(i) : i == folder_target_row();
+            if (in_scope && folder_rows_[i].kind != FolderRowKind::Up &&
+                row_is_staged(folder_rows_[i].path))
+                staged.push_back(staged_index_of(folder_rows_[i].path));
+        }
+        if (staged.empty()) {
+            set_status(L"Select a staged file to remove it from the list.", true);
+        } else {
+            std::sort(staged.begin(), staged.end(), std::greater<int>());
+            for (int idx : staged)
+                remove_item(idx);
+            set_status(items_.empty() ? folder_summary_text()
+                                      : std::to_wstring(items_.size()) + L" item(s) ready.",
+                       false);
+        }
+    } else {
+        set_status(L"Select a staged file to remove it from the list.", true);
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::show_context_menu(POINT pt)
+{
+    if (running_ || !hwnd_)
+        return;
+    enum : UINT {
+        kRun = 2001, kSelectAll = 2002, kCopyFiles = 2003, kCopyNames = 2004,
+        kAddArchive = 2005, kDelete = 2006, kView = 2007,
+        kSortName = 2101, kSortSize = 2102, kSortDate = 2103, kSortType = 2104,
+        kSortAsc = 2105,
+    };
+    const bool browse = browse_mode();
+    const bool has_row = !browse && folder_selected_ >= 0 &&
+                         folder_selected_ < static_cast<int>(folder_rows_.size());
+    const bool has_row_nonup =
+        has_row && folder_rows_[folder_selected_].kind != FolderRowKind::Up;
+    // Selection first, focus (cursor) row as the fallback target.
+    const bool folder_sel_nonup = !folder_selection_paths().empty();
+    const bool has_sel = browse ? !selected_entry_names().empty()
+                                : (folder_sel_nonup || has_row_nonup);
+    bool staged_sel = false;
+    if (!browse) {
+        for (int i = 0; i < static_cast<int>(folder_rows_.size()) && !staged_sel; ++i) {
+            const bool in_scope =
+                folder_has_selection() ? folder_row_selected(i)
+                                       : i == folder_selected_;
+            staged_sel = in_scope && folder_rows_[i].kind != FolderRowKind::Up &&
+                         row_is_staged(folder_rows_[i].path);
+        }
+    }
+
+    std::deque<CtxItemData> datas;
+    HMENU menu = CreatePopupMenu();
+    auto append_item = [&](HMENU parent, UINT id, const wchar_t* label,
+                           const wchar_t* accel, bool enabled, bool checked) {
+        datas.push_back(CtxItemData{label, accel, checked});
+        const UINT flags = MF_OWNERDRAW | (enabled ? MF_ENABLED : MF_GRAYED) |
+                           (checked ? MF_CHECKED : 0);
+        AppendMenuW(parent, flags, id, reinterpret_cast<LPCWSTR>(&datas.back()));
+    };
+
+    append_item(menu, kRun, L"Run", L"", browse ? has_sel : has_row, false);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    append_item(menu, kSelectAll, L"Select all", L"Ctrl+A",
+                browse ? !browse_entries_.empty() : !folder_rows_.empty(), false);
+    append_item(menu, kCopyFiles, L"Copy files to clipboard", L"Ctrl+C", has_sel, false);
+    append_item(menu, kCopyNames, L"Copy full names to clipboard", L"",
+                browse ? (has_sel || !browse_view_entries_.empty())
+                       : (has_sel || !items_.empty()),
+                false);
+    append_item(menu, kAddArchive, L"Add files to archive", L"Alt+A",
+                !browse && (has_sel || !items_.empty()), false);
+    append_item(menu, kDelete, L"Delete files", L"Del", browse ? has_sel : staged_sel,
+                false);
+    append_item(menu, kView, L"View file", L"Alt+V", browse ? has_sel : has_row, false);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // Deferred to a later round (explicitly not in this scope):
+    // Create a new folder, Rename, and the View as submenu.
+
+    HMENU sort_menu = CreatePopupMenu();
+    append_item(sort_menu, kSortName, L"Name", L"", !browse,
+                sort_key_ == SortKey::Name);
+    append_item(sort_menu, kSortSize, L"Size", L"", !browse,
+                sort_key_ == SortKey::Size);
+    append_item(sort_menu, kSortDate, L"Date", L"", !browse,
+                sort_key_ == SortKey::Date);
+    append_item(sort_menu, kSortType, L"Type", L"", !browse,
+                sort_key_ == SortKey::Type);
+    AppendMenuW(sort_menu, MF_SEPARATOR, 0, nullptr);
+    append_item(sort_menu, kSortAsc, L"Ascending", L"", !browse, sort_ascending_);
+    datas.push_back(CtxItemData{L"Sort by", L"", false});
+    AppendMenuW(menu, MF_POPUP | MF_OWNERDRAW,
+                reinterpret_cast<UINT_PTR>(sort_menu),
+                reinterpret_cast<LPCWSTR>(&datas.back()));
+
+    POINT screen_pt = pt;
+    ClientToScreen(hwnd_, &screen_pt);
+    const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
+                                    screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+    switch (cmd) {
+    case kRun: ctx_run(); break;
+    case kSelectAll: ctx_select_all(); break;
+    case kCopyFiles: ctx_copy_files(); break;
+    case kCopyNames: ctx_copy_names(); break;
+    case kAddArchive: ctx_add_to_archive(); break;
+    case kDelete: ctx_delete_selection(); break;
+    case kView: ctx_view_file(); break;
+    case kSortName: sort_key_ = SortKey::Name; refresh_folder_view(); break;
+    case kSortSize: sort_key_ = SortKey::Size; refresh_folder_view(); break;
+    case kSortDate: sort_key_ = SortKey::Date; refresh_folder_view(); break;
+    case kSortType: sort_key_ = SortKey::Type; refresh_folder_view(); break;
+    case kSortAsc:
+        sort_ascending_ = !sort_ascending_;
+        refresh_folder_view();
+        break;
+    default: break;
+    }
+    if (hwnd_ && IsWindow(hwnd_))
+        InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void MainWindow::set_status(const std::wstring& text, bool error)
 {
     status_text_ = text;
@@ -1366,7 +2413,6 @@ void MainWindow::save_config() const
 
 // (global scope: MainWindow declares this proc a friend)
 static MainWindow* g_compact_owner = nullptr;
-static HWND g_compact_edit = nullptr;
 static bool g_compact_done = false;
 static bool g_compact_ok = false;
 
@@ -1536,13 +2582,14 @@ LRESULT CALLBACK compress_dialog_wndproc(HWND hwnd, UINT message, WPARAM wparam,
         auto button = [&](const RECT& r, const wchar_t* text, bool accent) {
             const bool hover = PtInRect(&r, cursor) != FALSE;
             COLORREF fill = hover ? theme.hover : theme.control;
-            if (accent)
-                fill = hover ? blend_color(theme.accent,
-                                           theme.dark ? RGB(255, 255, 255) : RGB(0, 0, 0),
-                                           0.10)
-                             : theme.accent;
-            canvas.boxed(r.left, r.top, r.right, r.bottom, S(6), fill,
-                         accent ? theme.accent
+            if (accent) {
+                const bool pressed =
+                    hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+                fill = pressed ? theme.accent_pressed
+                               : (hover ? theme.accent_hover : theme.accent);
+            }
+            canvas.boxed(r.left, r.top, r.right, r.bottom, accent ? S(5) : S(6), fill,
+                         accent ? fill
                                 : blend_color(theme.border, theme.text2, 0.45));
             if (owner)
                 canvas.text(owner->font_button_, text, r,
@@ -1555,6 +2602,13 @@ LRESULT CALLBACK compress_dialog_wndproc(HWND hwnd, UINT message, WPARAM wparam,
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_SETTINGCHANGE:
+        if (g_compact_owner) {
+            g_compact_owner->apply_theme_mode();
+            apply_window_theme(hwnd, g_compact_owner->theme_);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
     case WM_TIMER:
         if (wparam == 1) {
             g_dlg_caret_on = !g_dlg_caret_on;
@@ -1708,7 +2762,7 @@ bool MainWindow::show_compress_dialog()
         WNDCLASSW wc{};
         wc.lpfnWndProc = compress_dialog_wndproc;
         wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"LightCompressor.AddArchive";
+        wc.lpszClassName = lc_add_archive_class_name();
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         RegisterClassW(&wc);
         registered = true;
@@ -1731,14 +2785,16 @@ bool MainWindow::show_compress_dialog()
             if (ext == kDlgFormats[i]) g_compact_fmt = i;
     }
     g_compact_profile_sel = profile_index_;
-    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LightCompressor.AddArchive",
-                               L"Add to archive",
+    const std::wstring dlg_title = std::wstring(L"Add to archive") + lc_title_suffix();
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, lc_add_archive_class_name(),
+                               dlg_title.c_str(),
                                WS_CAPTION | WS_SYSMENU | WS_POPUP, ox, oy, w, h, hwnd_,
                                nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!dlg) {
         g_compact_owner = nullptr;
         return false;
     }
+    apply_window_theme(dlg, theme_);
     ShowWindow(dlg, SW_SHOW);
     EnableWindow(hwnd_, FALSE);
     MSG msg{};
@@ -1773,9 +2829,14 @@ void MainWindow::show_main_menu(int index, POINT pt)
         kAbout = 1010,
         kShortcuts = 1011,
     };
+    // Same owner-draw path as the context menu (regular Segoe UI, 32px
+    // items, neutral hover) so every popup reads as one native menu.
+    std::deque<CtxItemData> datas;
     HMENU menu = CreatePopupMenu();
     auto item = [&](UINT id, const wchar_t* text) {
-        AppendMenuW(menu, MF_STRING, id, text);
+        datas.push_back(CtxItemData{text, L"", false});
+        AppendMenuW(menu, MF_OWNERDRAW | MF_ENABLED, id,
+                    reinterpret_cast<LPCWSTR>(&datas.back()));
     };
     switch (index) {
     case 0:  // File
@@ -1821,9 +2882,14 @@ void MainWindow::show_main_menu(int index, POINT pt)
     // TrackPopupMenu takes SCREEN coordinates; callers pass client ones.
     POINT screen_pt = pt;
     ClientToScreen(hwnd_, &screen_pt);
+    open_menu_ = index;
+    InvalidateRect(hwnd_, nullptr, FALSE);
     const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON, screen_pt.x,
                                     screen_pt.y, 0, hwnd_, nullptr);
+    open_menu_ = -1;
     DestroyMenu(menu);
+    if (IsWindow(hwnd_))
+        InvalidateRect(hwnd_, nullptr, FALSE);
     switch (cmd) {
     case kAdd:
         if (!browse_mode())
@@ -1860,8 +2926,12 @@ void MainWindow::show_main_menu(int index, POINT pt)
             clear_items();
         break;
     case kCompress:
-        if (!browse_mode() && show_compress_dialog())
-            start_compress();
+        if (!browse_mode()) {
+            if (items_.empty())
+                stage_folder_selection();
+            if (show_compress_dialog())
+                start_compress();
+        }
         break;
     case kOptions:
         show_options_dialog(hwnd_);
@@ -1926,6 +2996,16 @@ void MainWindow::start_compress()
         InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
+    // DEV write wall: refuse (fail closed) when the output is outside the
+    // injected sandbox root, before any prompt, config save or job start.
+    if (!lc_dev_write_allowed(archive)) {
+        set_status(L"DEV sandbox: archive output is outside the injected sandbox folder; "
+                   L"refusing to write.",
+                   true);
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     if (GetFileAttributesW(archive.c_str()) != INVALID_FILE_ATTRIBUTES) {
         const std::wstring prompt = L"Overwrite existing archive?\r\n" + archive;
         if (MessageBoxW(hwnd_, prompt.c_str(), L"LightCompressor",
@@ -1964,6 +3044,16 @@ void MainWindow::start_extract_to(const std::wstring& archive,
 {
     if (running_ || archive.empty() || dest.empty())
         return;
+    // DEV write wall: extraction destinations outside the injected sandbox
+    // root are refused before any job starts.
+    if (!lc_dev_write_allowed(dest)) {
+        set_status(L"DEV sandbox: extraction destination is outside the injected sandbox "
+                   L"folder; refusing to write.",
+                   true);
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
     lc::JobOptions opts;
     opts.profile = static_cast<lc::core::ProfileId>(profile_index_);
     opts.archive_path = archive;
@@ -2201,10 +3291,24 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
             (lparam && wcsstr(reinterpret_cast<const wchar_t*>(lparam), L"ImmersiveColorSet")))
             apply_theme_mode();
         return 0;
+    case WM_SETFOCUS:
+        has_focus_ = true;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    case WM_KILLFOCUS:
+        has_focus_ = false;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
+    case WM_MOUSELEAVE:
+        hover_pt_ = POINT{-1, -1};
+        hover_row_ = -1;
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wparam);
         if (dpi_ <= 0)
             dpi_ = 96;
+        clear_icon_cache();  // cached small icons are sized for the old DPI
         rebuild_fonts();
         auto* suggested = reinterpret_cast<RECT*>(lparam);
         if (suggested)
@@ -2217,10 +3321,49 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
     }
     case WM_MOUSEMOVE: {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        // Rubber-band selection drag: the selection follows the drag
+        // row-by-row (every intersected row between anchor and cursor);
+        // with Ctrl held at drag start the prior selection is kept as base.
+        if (drag_select_active_ && !running_ && (wparam & MK_LBUTTON)) {
+            const int cur = nearest_row_at(pt);
+            if (cur >= 0 && drag_select_anchor_ >= 0) {
+                const int lo = std::min(drag_select_anchor_, cur);
+                const int hi = std::max(drag_select_anchor_, cur);
+                if (browse_mode()) {
+                    browse_selected_.assign(browse_entries_.size(), 0);
+                    if (drag_select_add_) {
+                        for (size_t i = 0; i < browse_selected_.size() &&
+                                          i < drag_select_before_.size();
+                             ++i)
+                            browse_selected_[i] = drag_select_before_[i];
+                    }
+                    for (int v = lo; v <= hi; ++v)
+                        for (int e : browse_entries_for_row(v))
+                            if (e >= 0 &&
+                                e < static_cast<int>(browse_selected_.size()))
+                                browse_selected_[e] = 1;
+                    browse_anchor_ = cur;
+                } else {
+                    folder_selected_flags_.assign(folder_rows_.size(), 0);
+                    if (drag_select_add_) {
+                        for (size_t i = 0; i < folder_selected_flags_.size() &&
+                                          i < drag_select_before_.size();
+                             ++i)
+                            folder_selected_flags_[i] = drag_select_before_[i];
+                    }
+                    for (int v = lo; v <= hi; ++v)
+                        folder_selected_flags_[v] = 1;
+                    folder_selected_ = cur;
+                }
+                hover_row_ = cur;
+                hover_pt_ = pt;
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
+        }
         // Drag-out threshold (~6 logical px from the press point): past it,
         // the selected browse entries are extracted and offered to Explorer.
-        if (drag_armed_ && !running_ && browse_mode() &&
-            (GetKeyState(VK_LBUTTON) & 0x8000)) {
+        if (drag_armed_ && !running_ && browse_mode() && (wparam & MK_LBUTTON)) {
             const int dx = pt.x - drag_start_pt_.x;
             const int dy = pt.y - drag_start_pt_.y;
             const int threshold = S(6, dpi_);
@@ -2230,8 +3373,17 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
                 return 0;
             }
         }
-        if (pt.x != hover_pt_.x || pt.y != hover_pt_.y) {
+        {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd_;
+            TrackMouseEvent(&tme);
+        }
+        const int row = (!running_ && pt_in(layout().rows_area, pt)) ? row_at(pt) : -1;
+        if (pt.x != hover_pt_.x || pt.y != hover_pt_.y || row != hover_row_) {
             hover_pt_ = pt;
+            hover_row_ = row;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
@@ -2242,14 +3394,19 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
             std::max(0, active_count() - visible_row_count());
         // Wheel up scrolls toward the top; wheel down toward the end.
         active_scroll() = std::clamp(active_scroll() - delta / 120, 0, max_offset);
+        hover_row_ = (!running_ && hover_pt_.x >= 0 && pt_in(layout().rows_area, hover_pt_))
+                         ? row_at(hover_pt_)
+                         : -1;
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     }
     case WM_LBUTTONUP:
         drag_armed_ = false;
+        drag_select_active_ = false;
         return 0;
     case WM_CAPTURECHANGED:
         drag_armed_ = false;
+        drag_select_active_ = false;
         return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -2340,6 +3497,10 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
             return 0;
         }
         if (pt_in(lay.btn_compress, pt)) {
+            // Staged items win; with nothing staged the selection feeds
+            // staging first (Compress acts on the selection as fallback).
+            if (items_.empty())
+                stage_folder_selection();
             if (show_compress_dialog())
                 start_compress();
             return 0;
@@ -2347,6 +3508,19 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         if (browse_mode() && !browse_prefix_.empty() && pt_in(lay.btn_up, pt)) {
             browse_go_up();
             return 0;
+        }
+        if (!browse_mode() && lay.btn_up.right > lay.btn_up.left &&
+            pt_in(lay.btn_up, pt)) {
+            folder_go_up();
+            return 0;
+        }
+        if (!browse_mode() && pt_in(lay.path_bar, pt)) {
+            for (const PathSegment& seg : path_segments()) {
+                if (pt_in(seg.rect, pt)) {
+                    navigate_folder(seg.target);
+                    return 0;
+                }
+            }
         }
         const int row = row_at(pt);
         if (browse_mode()) {
@@ -2368,8 +3542,9 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
                     }
                     return out;
                 };
-                const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const bool ctrl = (wparam & MK_CONTROL) != 0;
+                const bool shift = (wparam & MK_SHIFT) != 0;
+                drag_select_before_ = browse_selected_;
                 if (shift && browse_anchor_ >= 0 &&
                     browse_anchor_ < static_cast<int>(browse_view_entries_.size())) {
                     if (!ctrl)
@@ -2397,18 +3572,92 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
                 for (int e : entries_for_row(row))
                     drag_armed_ |= browse_selected_[e] != 0;
                 drag_start_pt_ = pt;
-                if (drag_armed_)
+                if (drag_armed_) {
                     SetCapture(hwnd_);
+                } else {
+                    // Pressed row is not (or no longer) selected: dragging
+                    // extends the selection rubber-band style instead.
+                    drag_select_active_ = true;
+                    drag_select_add_ = ctrl;
+                    drag_select_anchor_ = row;
+                    SetCapture(hwnd_);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            } else if (pt_in(lay.rows_area, pt) && active_count() > 0) {
+                // Empty-area press: rubber-band start (plain press clears).
+                const bool ctrl = (wparam & MK_CONTROL) != 0;
+                drag_select_before_ = browse_selected_;
+                drag_select_active_ = true;
+                drag_select_add_ = ctrl;
+                drag_select_anchor_ = nearest_row_at(pt);
+                drag_start_pt_ = pt;
+                browse_anchor_ = drag_select_anchor_;
+                if (!ctrl)
+                    std::fill(browse_selected_.begin(), browse_selected_.end(), 0);
+                SetCapture(hwnd_);
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return 0;
         }
-        if (row >= 0 && pt_in(row_remove_rect(row - scroll_offset_), pt)) {
-            remove_item(row);
+        // Folder view, Explorer model: a row click only SELECTS (plain /
+        // Ctrl-toggle / Shift-range); staging is toggled solely by clicking
+        // the checkbox square itself. The x chip on a staged row unstages.
+        if (row >= 0 && row < static_cast<int>(folder_rows_.size())) {
+            const FolderRow& fr = folder_rows_[row];
+            if (fr.kind != FolderRowKind::Up && row_is_staged(fr.path) &&
+                pt_in(row_remove_rect(row - scroll_offset_), pt)) {
+                remove_item(staged_index_of(fr.path));
+                set_status(items_.empty()
+                               ? folder_summary_text()
+                               : std::to_wstring(items_.size()) + L" item(s) ready.",
+                           false);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                return 0;
+            }
+            if (fr.kind != FolderRowKind::Up &&
+                pt_in(row_checkbox_rect(row), pt)) {
+                toggle_staged_row(row);  // staging only; selection untouched
+                return 0;
+            }
+            const bool ctrl = (wparam & MK_CONTROL) != 0;
+            const bool shift = (wparam & MK_SHIFT) != 0;
+            drag_select_before_ = folder_selected_flags_;
+            if (shift && folder_anchor_ >= 0 &&
+                folder_anchor_ < static_cast<int>(folder_rows_.size())) {
+                folder_select_range(folder_anchor_, row, !ctrl);
+            } else if (ctrl) {
+                if (folder_selected_flags_.size() != folder_rows_.size())
+                    folder_selected_flags_.assign(folder_rows_.size(), 0);
+                folder_selected_flags_[row] = folder_selected_flags_[row] ? 0 : 1;
+                folder_selected_ = row;
+                folder_anchor_ = row;
+            } else {
+                folder_select_only(row);
+            }
+            // Arm rubber-band selection: dragging across rows extends it.
+            drag_select_active_ = true;
+            drag_select_add_ = ctrl;
+            drag_select_anchor_ = row;
+            drag_start_pt_ = pt;
+            SetCapture(hwnd_);
+            InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
-        if (row >= 0) {
-            selected_index_ = row;
+        // Press on empty rows area: rubber-band selection start (a plain
+        // click there also clears the selection, as in Explorer).
+        if (pt_in(lay.rows_area, pt) && active_count() > 0) {
+            const bool ctrl = (wparam & MK_CONTROL) != 0;
+            drag_select_before_ = folder_selected_flags_;
+            drag_select_active_ = true;
+            drag_select_add_ = ctrl;
+            drag_select_anchor_ = nearest_row_at(pt);
+            drag_start_pt_ = pt;
+            if (!ctrl) {
+                folder_selected_flags_.assign(folder_rows_.size(), 0);
+                folder_selected_ = -1;
+                folder_anchor_ = drag_select_anchor_;
+            }
+            SetCapture(hwnd_);
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
@@ -2417,13 +3666,24 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         const int row = row_at(pt);
         if (!running_ && browse_mode() && row >= 0 &&
-            row < static_cast<int>(browse_view_is_dir_.size()) &&
-            browse_view_is_dir_[row]) {
-            // WinRAR-style: double-click a folder to navigate into it.
-            browse_descend(browse_view_names_[row]);
+            row < static_cast<int>(browse_view_entries_.size())) {
+            // Folder descends; a file is viewed (temp extract + open).
+            browse_activate_row(row);
         } else if (!running_ && !browse_mode() && row >= 0 &&
-                   row < static_cast<int>(items_.size()) && items_[row].is_archive)
-            open_archive(items_[row].path);
+                   row < static_cast<int>(folder_rows_.size())) {
+            // Folder enters, archive opens inside, regular file OPENS with
+            // its associated app. Double-click never stages anything, and
+            // a double-click landing on the checkbox square / remove chip
+            // activates nothing (those squares have their own semantics).
+            const FolderRow& fr = folder_rows_[row];
+            const bool on_square =
+                (fr.kind != FolderRowKind::Up &&
+                 pt_in(row_checkbox_rect(row), pt)) ||
+                (fr.kind != FolderRowKind::Up && row_is_staged(fr.path) &&
+                 pt_in(row_remove_rect(row - scroll_offset_), pt));
+            if (!on_square)
+                folder_activate_row(row);
+        }
         return 0;
     }
     case WM_DROPFILES: {
@@ -2437,6 +3697,8 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
                 paths.emplace_back(buffer);
         }
         DragFinish(drop);
+        if (running_)
+            return 0;
         if (browse_mode()) {
             // Dropping files while browsing does not modify the archive:
             // close it and add the files to the pending compress list.
@@ -2447,6 +3709,274 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
             add_paths(paths);
         }
         return 0;
+    }
+    case WM_MEASUREITEM: {
+        auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+        if (mis->CtlType == ODT_MENU) {
+            auto* data = reinterpret_cast<CtxItemData*>(mis->itemData);
+            if (data) {
+                // Modern native menu metrics: 32px item height, a reserved
+                // 28px icon/check gutter plus 12px text padding (40px to the
+                // label), accelerator gap, and 16px right padding. The
+                // gutter is always reserved so labels stay aligned.
+                int w = S(40, dpi_) + text_measure(font_label_, data->label).cx +
+                        S(16, dpi_);
+                if (!data->accel.empty())
+                    w += S(32, dpi_) + text_measure(font_label_, data->accel).cx;
+                mis->itemWidth = static_cast<UINT>(w);
+                mis->itemHeight = static_cast<UINT>(S(32, dpi_));
+            } else {
+                mis->itemWidth = static_cast<UINT>(S(220, dpi_));
+                mis->itemHeight = static_cast<UINT>(S(9, dpi_));
+            }
+            return TRUE;
+        }
+        break;
+    }
+    case WM_DRAWITEM: {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
+        if (dis->CtlType != ODT_MENU)
+            break;
+        auto* data = reinterpret_cast<CtxItemData*>(dis->itemData);
+        const bool selected = (dis->itemState & ODS_SELECTED) != 0;
+        const bool disabled = (dis->itemState & ODS_DISABLED) != 0 ||
+                              (dis->itemState & ODS_GRAYED) != 0;
+        HDC dc = dis->hDC;
+        RECT rc = dis->rcItem;
+        // Native popup look: card at rest, NEUTRAL solid hover when selected
+        // (theme.hover grey — never an accent wash, which reads as dated
+        // beige with a brown system accent). Only the item rect is painted;
+        // the real popup window frame supplies rounding + shadow.
+        HBRUSH brush = CreateSolidBrush(selected && !disabled ? theme_.hover
+                                                              : theme_.card);
+        if (brush) {
+            FillRect(dc, &rc, brush);
+            DeleteObject(brush);
+        }
+        if (!data) {
+            // Separator: thin centered rule inside the item rect.
+            HBRUSH sep = CreateSolidBrush(theme_.border);
+            if (sep) {
+                RECT line{rc.left + S(12, dpi_), rc.top + (rc.bottom - rc.top) / 2,
+                          rc.right - S(12, dpi_),
+                          rc.top + (rc.bottom - rc.top) / 2 + 1};
+                FillRect(dc, &line, sep);
+                DeleteObject(sep);
+            }
+            return TRUE;
+        }
+        if (data) {
+            // Segoe UI regular 12 (the GDI equivalent of the font_label_
+            // token; menu text is never semibold/bold).
+            HFONT font = CreateFontW(-S(12, dpi_), 0, 0, 0, 400, FALSE, FALSE, FALSE,
+                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                     CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
+                                     DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            HFONT old_font = font ? static_cast<HFONT>(SelectObject(dc, font)) : nullptr;
+            const COLORREF old_color =
+                SetTextColor(dc, disabled ? theme_.text2 : theme_.text);
+            SetBkMode(dc, TRANSPARENT);
+            if (data->checked) {
+                // Check glyph centered in the reserved 28px gutter.
+                RECT check_rc{rc.left + S(6, dpi_), rc.top, rc.left + S(22, dpi_),
+                              rc.bottom};
+                DrawTextW(dc, L"\u2713", 1, &check_rc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            RECT label_rc{rc.left + S(40, dpi_), rc.top,
+                          rc.right - S(16, dpi_), rc.bottom};
+            DrawTextW(dc, data->label.c_str(), -1, &label_rc,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (!data->accel.empty()) {
+                SetTextColor(dc, theme_.text2);
+                RECT accel_rc{rc.left, rc.top, rc.right - S(16, dpi_), rc.bottom};
+                DrawTextW(dc, data->accel.c_str(), -1, &accel_rc,
+                          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                SetTextColor(dc, disabled ? theme_.text2 : theme_.text);
+            }
+            SetTextColor(dc, old_color);
+            if (old_font)
+                SelectObject(dc, old_font);
+            if (font)
+                DeleteObject(font);
+        }
+        return TRUE;
+    }
+    case WM_RBUTTONDOWN: {
+        POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        if (!running_) {
+            const int row = row_at(pt);
+            if (browse_mode() && row >= 0 &&
+                row < static_cast<int>(browse_view_entries_.size())) {
+                // Right-click: a row outside the selection becomes the only
+                // selected row; a row inside it keeps the multi-selection.
+                bool already = false;
+                for (int e : browse_entries_for_row(row))
+                    already |= e >= 0 &&
+                               e < static_cast<int>(browse_selected_.size()) &&
+                               browse_selected_[e] != 0;
+                if (!already)
+                    browse_select_only(row);
+            } else if (!browse_mode() && row >= 0 &&
+                       row < static_cast<int>(folder_rows_.size())) {
+                if (!folder_row_selected(row))
+                    folder_select_only(row);
+                else
+                    folder_selected_ = row;  // focus follows; selection kept
+            }
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            show_context_menu(pt);
+        }
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (wparam == VK_ESCAPE) {
+            if (!running_ && browse_mode())
+                close_browse();
+            return 0;
+        }
+        if (wparam == VK_BACK) {
+            if (!running_) {
+                if (browse_mode())
+                    browse_go_up();
+                else
+                    folder_go_up();
+            }
+            return 0;
+        }
+        if (wparam == VK_UP || wparam == VK_DOWN) {
+            if (!running_ && active_count() > 0) {
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                const int dir = wparam == VK_UP ? -1 : 1;
+                auto ensure_visible = [&](int row) {
+                    const int vis = visible_row_count();
+                    if (vis <= 0)
+                        return;
+                    if (row < active_scroll())
+                        active_scroll() = row;
+                    else if (row >= active_scroll() + vis)
+                        active_scroll() = row - vis + 1;
+                };
+                if (browse_mode()) {
+                    int focus = browse_anchor_;
+                    if (focus < 0 || focus >= active_count())
+                        focus = 0;
+                    const int nf = std::clamp(focus + dir, 0, active_count() - 1);
+                    if (ctrl) {
+                        browse_anchor_ = nf;  // move focus only
+                    } else if (shift) {
+                        if (!browse_selected_.empty() &&
+                            std::all_of(browse_selected_.begin(),
+                                        browse_selected_.end(),
+                                        [](char f) { return f == 0; }))
+                            browse_select_only(focus);
+                        const int anchor = browse_anchor_;
+                        std::fill(browse_selected_.begin(), browse_selected_.end(), 0);
+                        for (int v = std::min(anchor, nf);
+                             v <= std::max(anchor, nf); ++v)
+                            for (int e : browse_entries_for_row(v))
+                                browse_selected_[e] = 1;
+                        browse_anchor_ = nf;
+                    } else {
+                        browse_select_only(nf);
+                    }
+                    ensure_visible(nf);
+                } else {
+                    int focus = folder_selected_;
+                    if (focus < 0 || focus >= active_count())
+                        focus = 0;
+                    const int nf = std::clamp(focus + dir, 0, active_count() - 1);
+                    if (ctrl) {
+                        folder_selected_ = nf;  // move focus only
+                    } else if (shift) {
+                        if (!folder_has_selection())
+                            folder_select_only(focus);
+                        const int anchor = folder_anchor_ >= 0 ? folder_anchor_ : focus;
+                        folder_select_range(anchor, nf, true);
+                        folder_anchor_ = anchor;
+                        folder_selected_ = nf;
+                    } else {
+                        folder_select_only(nf);
+                    }
+                    ensure_visible(nf);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (wparam == VK_SPACE) {
+            if (!running_) {
+                if (browse_mode()) {
+                    // No staging in browse: Space toggles row selection.
+                    const int focus = browse_anchor_;
+                    if (focus >= 0 && focus < active_count()) {
+                        bool any = false;
+                        for (int e : browse_entries_for_row(focus))
+                            any |= browse_selected_[e] != 0;
+                        for (int e : browse_entries_for_row(focus))
+                            browse_selected_[e] = any ? 0 : 1;
+                    }
+                } else {
+                    // Explorer checkbox-mode convention: Space toggles
+                    // staging on the focus row (selection unchanged).
+                    const int focus = folder_selected_ >= 0 ? folder_selected_
+                                                            : folder_target_row();
+                    if (focus >= 0)
+                        toggle_staged_row(focus);
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (wparam == VK_RETURN) {
+            if (!running_) {
+                if (browse_mode()) {
+                    const int focus = browse_anchor_;
+                    if (focus >= 0)
+                        browse_activate_row(focus);
+                } else {
+                    const int focus = folder_selected_ >= 0 ? folder_selected_
+                                                            : folder_target_row();
+                    if (focus >= 0)
+                        folder_activate_row(focus);
+                }
+            }
+            return 0;
+        }
+        if (wparam == VK_DELETE) {
+            ctx_delete_selection();
+            return 0;
+        }
+        if (ctrl && wparam == 'A') {
+            ctx_select_all();
+            return 0;
+        }
+        if (ctrl && wparam == 'C') {
+            ctx_copy_files();
+            return 0;
+        }
+        break;
+    }
+    case WM_SYSKEYDOWN: {
+        if (wparam == VK_BACK) {
+            if (!running_) {
+                if (browse_mode())
+                    browse_go_up();
+                else
+                    folder_go_up();
+            }
+            return 0;
+        }
+        if (wparam == 'A') {
+            ctx_add_to_archive();
+            return 0;
+        }
+        if (wparam == 'V') {
+            ctx_view_file();
+            return 0;
+        }
+        break;
     }
     case WM_CLOSE:
         if (running_) {
@@ -2462,12 +3992,14 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         cancel_requested_ = true;
         if (worker_.joinable())
             worker_.join();
+        clear_icon_cache();
         canvas_.discard();
         PostQuitMessage(0);
         return 0;
     default:
         return DefWindowProcW(hwnd_, message, wparam, lparam);
     }
+    return DefWindowProcW(hwnd_, message, wparam, lparam);
 }
 
 // ---- Painting ---------------------------------------------------------------
@@ -2486,8 +4018,15 @@ void MainWindow::paint(HDC target)
 
     RECT client{};
     GetClientRect(hwnd_, &client);
-    const int width = client.right - client.left;
-    const int height = client.bottom - client.top;
+    int width = client.right - client.left;
+    int height = client.bottom - client.top;
+    // Windowless render seam (tests only): paint(target) with no HWND falls
+    // back to the logical client size, mirroring layout(). Production paths
+    // always have an HWND, so this never triggers there.
+    if ((width <= 0 || height <= 0) && target && !hwnd_) {
+        width = S(kLogicalWidth, dpi_);
+        height = S(kLogicalHeight, dpi_);
+    }
     if (width <= 0 || height <= 0 || !canvas_.begin(dc, width, height, theme_.bg, dpi_)) {
         if (!target)
             EndPaint(hwnd_, &ps);
@@ -2510,56 +4049,35 @@ void MainWindow::paint(HDC target)
                       enabled ? blend_color(theme_.border, theme_.text2, 0.45)
                               : theme_.border);
     };
-    // Accent button (primary action / selected segment): accent + on_accent
-    // text only while enabled; disabled falls back to the neutral state.
+    // Accent button (primary action): SOLID system accent only — rest =
+    // accent, hover = accent_hover, pressed (button down on it) =
+    // accent_pressed, all flat with ~5px logical corners. Disabled falls
+    // back to the neutral control fill + border (never a tint).
     auto accent_button = [&](const RECT& r, bool enabled, bool accent_fill) {
         const bool hover = enabled && pt_in(r, hover_pt_);
+        const bool pressed =
+            hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
         const bool accent = enabled && accent_fill;
         COLORREF fill = theme_.control;
         if (accent)
-            fill = hover ? theme_.accent_hover : theme_.accent;
+            fill = pressed ? theme_.accent_pressed
+                           : (hover ? theme_.accent_hover : theme_.accent);
         else if (!enabled)
             fill = theme_.control;
         else if (hover)
             fill = theme_.hover;
-        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill,
-                      accent ? (hover ? theme_.accent_hover : theme_.accent)
-                             : theme_.border);
+        canvas_.boxed(r.left, r.top, r.right, r.bottom, S(5, dpi_), fill,
+                      accent ? fill : theme_.border);
     };
-    // Toolbar buttons by role: primary = solid accent; entry (tinted) =
-    // accent blended into the card; neutral = card with accent-tinted
+    // Toolbar buttons by role: primary (style 1 and the left entry action,
+    // style 2) = solid system accent; neutral = card with neutral solid
     // hover. Disabled always falls back to control fill + border.
     auto toolbar_neutral_button = [&](const RECT& r, bool enabled) {
         const bool hover = enabled && pt_in(r, hover_pt_);
         const COLORREF fill = !enabled ? theme_.control
-                                       : (hover ? theme_.hover_accent : theme_.card);
+                                       : (hover ? theme_.hover : theme_.card);
         canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill,
                       theme_.border);
-    };
-    auto toolbar_tinted_button = [&](const RECT& r, bool enabled) {
-        const bool hover = enabled && pt_in(r, hover_pt_);
-        const COLORREF fill = !enabled ? theme_.control
-                                       : (hover ? theme_.accent_tint_hover
-                                                : theme_.accent_tint);
-        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill,
-                      theme_.border);
-    };
-    // Segment inside a segmented container: no own border (the container
-    // draws it), selected segment accent-filled, hover subtle fill.
-    auto segment_button = [&](const RECT& r, bool enabled, bool selected) {
-        const bool hover = enabled && !selected && pt_in(r, hover_pt_);
-        const bool accent = enabled && selected;
-        COLORREF fill = theme_.control;
-        if (accent)
-            fill = hover ? blend_color(theme_.accent,
-                                       theme_.dark ? RGB(255, 255, 255) : RGB(0, 0, 0),
-                                       0.10)
-                         : theme_.accent;
-        else if (!enabled)
-            fill = theme_.pressed;
-        else if (hover)
-            fill = theme_.hover;
-        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_inner, fill, fill);
     };
     auto control_text = [&](bool enabled, bool accent_fill) {
         if (!enabled)
@@ -2577,24 +4095,26 @@ void MainWindow::paint(HDC target)
     static const wchar_t kGlyphCheck[] = L"\uE73E";
     static const wchar_t kGlyphDelete[] = L"\uE74D";
     static const wchar_t kGlyphCompress[] = L"\uE8B7";
-    // style: 0 = neutral, 1 = primary (solid accent), 2 = tinted entry action.
+    // style: 0 = neutral, 1 = primary (solid accent, right), 2 = entry
+    // action (solid accent at the left). Primary labels are semibold
+    // (font_button_); neutral toolbar labels are regular (font_label_).
     auto toolbar_button = [&](const RECT& r, const wchar_t* glyph,
                               const std::wstring& label, bool enabled, int style) {
-        if (style == 1)
+        const bool primary = style == 1 || style == 2;
+        if (primary)
             accent_button(r, enabled, true);
-        else if (style == 2)
-            toolbar_tinted_button(r, enabled);
         else
             toolbar_neutral_button(r, enabled);
-        const COLORREF ink = control_text(enabled, style == 1);
+        const COLORREF ink = control_text(enabled, primary);
+        const UiFont& label_font = primary ? font_button_ : font_label_;
         const int icon_w = canvas_.text_size(font_icon_, glyph).cx;
-        const int label_w = canvas_.text_size(font_button_, label).cx;
+        const int label_w = canvas_.text_size(label_font, label).cx;
         const int total = icon_w + S(8, dpi_) + label_w;
         const int start_x = r.left + (r.right - r.left - total) / 2;
         RECT icon_rect{start_x, r.top, start_x + icon_w, r.bottom};
         RECT label_rect{start_x + icon_w + S(8, dpi_), r.top, r.right, r.bottom};
         canvas_.text(font_icon_, glyph, icon_rect, DT_CENTER | DT_VCENTER, ink);
-        canvas_.text(font_button_, label, label_rect, DT_LEFT | DT_VCENTER, ink);
+        canvas_.text(label_font, label, label_rect, DT_LEFT | DT_VCENTER, ink);
     };
 
     // Menu bar (WinRAR layout: File Commands Tools Options Help).
@@ -2603,9 +4123,10 @@ void MainWindow::paint(HDC target)
                                                       L"Options", L"Help"};
         for (int i = 0; i < 5; ++i) {
             const RECT& r = lay.menu_items[i];
-            if (pt_in(r, hover_pt_))
-                canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, theme_.hover,
-                              theme_.hover);
+            // Neutral solid hover/open fill (same token for both states).
+            if (i == open_menu_ || pt_in(r, hover_pt_))
+                canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl,
+                              theme_.hover, theme_.hover);
             canvas_.text(font_label_, kMenuLabels[i], r, DT_CENTER | DT_VCENTER,
                          theme_.text);
         }
@@ -2651,7 +4172,8 @@ void MainWindow::paint(HDC target)
         toolbar_button(lay.btn_clear, kGlyphDelete, L"Clear",
                        !busy && !items_.empty(), 0);
         toolbar_button(lay.btn_compress, kGlyphCompress,
-                       busy ? L"Working…" : L"Compress", !busy && !items_.empty(), 1);
+                       busy ? L"Working…" : L"Compress",
+                       !busy && (!items_.empty() || folder_has_selection()), 1);
     }
 
     // Path bar: read-only address field with the current target path
@@ -2661,12 +4183,42 @@ void MainWindow::paint(HDC target)
                       lay.path_bar.bottom, radius_ctrl, theme_.control,
                       theme_.border);
         static const wchar_t kGlyphFolder[] = L"\uE8B7";
-        RECT folder_icon = logical_rect(dpi_, 24, 92, 44, 124);
+        const int pill_l = MulDiv(lay.path_bar.left, 96, dpi_);
+        RECT folder_icon = logical_rect(dpi_, pill_l + 8, 92, pill_l + 28, 124);
         canvas_.text(font_icon_, kGlyphFolder, folder_icon, DT_CENTER | DT_VCENTER,
                      theme_.text2);
         std::wstring path_value;
         bool path_is_placeholder = false;
-        int path_text_left = 52;
+        int path_text_left = MulDiv(lay.path_bar.left, 96, dpi_) + 36;
+        // Up chip: neutral secondary-button look (card + border, neutral
+        // hover), real Segoe Fluent "Up" arrow U+E74A + label, centered as
+        // one group. Falls back to a chevron + label if the glyph is absent.
+        auto draw_up_chip = [&]() {
+            static const wchar_t kGlyphUp[] = L"\uE74A";
+            const bool up_hover = !busy && pt_in(lay.btn_up, hover_pt_);
+            canvas_.boxed(lay.btn_up.left, lay.btn_up.top, lay.btn_up.right,
+                          lay.btn_up.bottom, radius_ctrl,
+                          up_hover ? theme_.hover : theme_.card, theme_.border);
+            const COLORREF ink = busy ? theme_.text2 : theme_.text;
+            const int icon_w = canvas_.text_size(font_icon_, kGlyphUp).cx;
+            const int label_w = canvas_.text_size(font_label_, L"Up").cx;
+            if (icon_w > 0) {
+                const int total = icon_w + S(8, dpi_) + label_w;
+                const int start_x =
+                    lay.btn_up.left + (lay.btn_up.right - lay.btn_up.left - total) / 2;
+                canvas_.text(font_icon_, kGlyphUp,
+                             RECT{start_x, lay.btn_up.top, start_x + icon_w,
+                                  lay.btn_up.bottom},
+                             DT_CENTER | DT_VCENTER, ink);
+                canvas_.text(font_label_, L"Up",
+                             RECT{start_x + icon_w + S(8, dpi_), lay.btn_up.top,
+                                  lay.btn_up.right, lay.btn_up.bottom},
+                             DT_LEFT | DT_VCENTER, ink);
+            } else {
+                canvas_.text(font_button_, L"\u2039 Up", lay.btn_up,
+                             DT_CENTER | DT_VCENTER, ink);
+            }
+        };
         if (browse_mode()) {
             path_value = browse_archive_;
             if (!browse_prefix_.empty()) {
@@ -2678,23 +4230,49 @@ void MainWindow::paint(HDC target)
                 while (!shown.empty() && shown.back() == L'\\')
                     shown.pop_back();
                 path_value += L"  \u203A  " + shown;
-                const bool up_hover = pt_in(lay.btn_up, hover_pt_);
-                canvas_.boxed(lay.btn_up.left, lay.btn_up.top, lay.btn_up.right,
-                              lay.btn_up.bottom, radius_ctrl,
-                              up_hover ? theme_.hover : theme_.card, theme_.border);
-                canvas_.text(font_button_, L"\u2039 Up", lay.btn_up,
-                             DT_CENTER | DT_VCENTER, theme_.text);
-                path_text_left = 100;
+                draw_up_chip();
+                path_text_left = pill_l + 36;
             }
         } else {
-            path_value = selected_archive_path();
-            if (path_value.empty())
-                path_value = derived_archive_path();
-            if (path_value.empty()) {
-                path_is_placeholder = output_dir_.empty();
-                path_value = output_dir_.empty()
-                                 ? L"Add files or drop them here to choose a target folder"
-                                 : output_dir_;
+            // Folder breadcrumb: clickable cumulative segments + Up chip.
+            const bool show_up = lay.btn_up.right > lay.btn_up.left;
+            if (show_up) {
+                draw_up_chip();
+                // Fallback path text starts inside the pill, exactly where
+                // path_segments() starts its first segment.
+                path_text_left = pill_l + 36;
+            }
+            const std::vector<PathSegment> segs = path_segments();
+            bool fits = !segs.empty();
+            for (const PathSegment& seg : segs) {
+                if (seg.rect.right > lay.path_bar.right - S(12, dpi_))
+                    fits = false;
+                if (fits && pt_in(seg.rect, hover_pt_))
+                    canvas_.boxed(seg.rect.left, seg.rect.top + S(4, dpi_),
+                                  seg.rect.right, seg.rect.bottom - S(4, dpi_),
+                                  radius_inner, theme_.hover, theme_.hover);
+                if (fits)
+                    canvas_.text(font_label_, seg.label, seg.rect,
+                                 DT_LEFT | DT_VCENTER, theme_.text);
+            }
+            if (fits) {
+                // "›" separators BETWEEN segments, in the secondary color
+                // (segment labels themselves carry no trailing backslash).
+                for (size_t s = 1; s < segs.size(); ++s) {
+                    const RECT gap{segs[s - 1].rect.right, segs[s].rect.top,
+                                   segs[s].rect.left, segs[s].rect.bottom};
+                    if (gap.right > gap.left)
+                        canvas_.text(font_label_, L"\u203A", gap,
+                                     DT_CENTER | DT_VCENTER, theme_.text2);
+                }
+            }
+            if (fits) {
+                path_value.clear();  // segments already drawn
+            } else {
+                path_value = current_dir_;
+                path_is_placeholder = current_dir_.empty();
+                if (path_value.empty())
+                    path_value = L"Add files or drop them here to choose a target folder";
             }
         }
         const int path_right_logical = MulDiv(lay.path_bar.right, 96, dpi_) - 12;
@@ -2710,13 +4288,14 @@ void MainWindow::paint(HDC target)
     card(lay.list_card);
     // Logical column anchors (dynamic width). All are derived from the
     // inner right edge so they track resizes; NAME spans the remainder.
-    int name_l = 60, name_r = 300;
+    int name_l = 82, name_r = 300;  // checkbox 36..54 + icon 60..76 + 6 gap
     int size_r = 0, size_l = 0, packed_r = 0, packed_l = 0, type_l = 0, type_r = 0,
         mod_l = 0, mod_r = 0, crc_l = 0, crc_r = 0;
+    const int rows_right = MulDiv(lay.rows_area.right, 96, dpi_);
     {
-        const int right = lay.rows_area.right;
+        const int right = rows_right;
         if (browse_mode()) {
-            crc_r = right;
+            crc_r = right - S(12, dpi_);
             crc_l = crc_r - S(64, dpi_);
             mod_r = crc_l - S(8, dpi_);
             mod_l = mod_r - S(96, dpi_);
@@ -2742,6 +4321,11 @@ void MainWindow::paint(HDC target)
         }
     }
     {
+        // Neutral solid header band (theme control surface) behind the
+        // column labels; the divider below stays a subtle border line.
+        canvas_.fill_rect(lay.col_header.left, lay.col_header.top,
+                          lay.col_header.right, lay.col_header.bottom,
+                          theme_.control);
         const int hdr_top = rect_top_logical(lay.col_header, dpi_);
         auto col_text = [&](int l, int r, const wchar_t* label, bool right_align) {
             canvas_.text(font_eyebrow_, label,
@@ -2773,22 +4357,31 @@ void MainWindow::paint(HDC target)
                                         dpi_;
         const int mid = (mid_top + mid_bot) / 2;
         canvas_.text(font_icon_, L"\uE8B7",
-                     logical_rect(dpi_, 32, mid - 92, lay.rows_area.right, mid - 36),
+                     logical_rect(dpi_, 32, mid - 92, rows_right, mid - 36),
                      DT_CENTER | DT_VCENTER, theme_.text2);
         canvas_.text(font_label_,
                      browse_mode() ? L"This archive is empty"
-                                   : L"Drop files or folders here",
-                     logical_rect(dpi_, 32, mid - 24, lay.rows_area.right, mid),
+                                   : L"This folder is empty",
+                     logical_rect(dpi_, 32, mid - 24, rows_right, mid),
                      DT_CENTER | DT_VCENTER, theme_.text2);
-        const RECT second = logical_rect(dpi_, 32, mid + 4, lay.rows_area.right, mid + 20);
+        const RECT second = logical_rect(dpi_, 32, mid + 4, rows_right, mid + 20);
         canvas_.text(font_small_,
                      browse_mode() ? L"No entries to show."
-                                   : L"Nothing here yet — or choose “Add files…” above.",
+                                   : L"Drop files here, or use the up arrow to go back.",
                      second, DT_CENTER | DT_VCENTER, theme_.text2);
     } else {
         static const wchar_t kGlyphDocument[] = L"\uE8A5";
         static const wchar_t kGlyphFolderRow[] = L"\uE8B7";
-        const COLORREF selected_fill = blend_color(theme_.card, theme_.text2, 0.18);
+        // Native selection: solid system highlight while focused (with
+        // highlight text); a lighter solid with normal text when unfocused.
+        const COLORREF selected_fill =
+            has_focus_ ? GetSysColor(COLOR_HIGHLIGHT)
+                       : (theme_.dark ? blend_color(theme_.card, theme_.text2, 0.30)
+                                      : GetSysColor(COLOR_BTNFACE));
+        const COLORREF selected_text =
+            has_focus_ ? GetSysColor(COLOR_HIGHLIGHTTEXT) : theme_.text;
+        const COLORREF selected_text2 =
+            has_focus_ ? GetSysColor(COLOR_HIGHLIGHTTEXT) : theme_.text2;
         const int visible = visible_row_count();
         for (int v = 0; v < visible; ++v) {
             const int index = active_scroll() + v;
@@ -2803,12 +4396,18 @@ void MainWindow::paint(HDC target)
             std::uint64_t row_size = 0;
             bool row_is_dir = false;
             bool row_selected = false;
+            bool row_staged = false;
+            bool row_is_up = false;
+            std::wstring row_icon_name;   // extension source for browse entries
+            std::wstring row_icon_path;   // real path for on-disk rows
             if (browse_mode()) {
                 const int entry_index = browse_view_entries_[index];
                 row_name = browse_view_names_[index];
                 row_is_dir = browse_view_is_dir_[index] != 0;
+                row_icon_name = row_name == L".." ? L".." : row_name;
                 if (entry_index >= 0) {
                     const EntryItem& entry = browse_entries_[entry_index];
+                    row_icon_name = entry.name;
                     row_size = entry.size;
                     row_type = browse_type_label(entry.is_dir, entry.name);
                     row_modified = format_modified_unix(entry.modified_unix);
@@ -2834,77 +4433,140 @@ void MainWindow::paint(HDC target)
                     }
                 }
             } else {
-                const ListItem& item = items_[index];
+                const FolderRow& item = folder_rows_[index];
                 row_name = item.name;
                 row_size = item.size;
-                row_is_dir = item.is_dir;
-                row_type = type_label(item.is_dir, item.is_archive, item.path);
+                row_is_dir = item.kind == FolderRowKind::Folder;
+                row_is_up = item.kind == FolderRowKind::Up;
+                row_type = row_is_up ? L"Up one level"
+                                     : type_label(item.kind == FolderRowKind::Folder,
+                                                  item.is_archive, item.path);
                 row_modified = item.modified.empty() ? L"—" : item.modified;
-                row_selected = index == selected_index_;
+                row_staged = !row_is_up && row_is_staged(item.path);
+                // Selection fill is selection only; staged state is carried
+                // by the checkbox, never by tinting the whole row.
+                row_selected = folder_row_selected(index);
+                row_icon_path = item.path;
+                row_icon_name = item.name;
             }
             const RECT row = row_rect(v);
             const int row_top = rect_top_logical(row, dpi_);
             const bool selected = row_selected;
-            const bool hovered = !busy && pt_in(row, hover_pt_);
+            const bool hovered = !busy && !selected && index == hover_row_;
             if (selected)
                 canvas_.fill_rect(row.left, row.top, row.right, row.bottom,
                                   selected_fill);
             else if (hovered)
                 canvas_.fill_rect(row.left, row.top, row.right, row.bottom,
                                   theme_.hover);
-            RECT row_icon = logical_rect(dpi_, 40, row_top, 56, row_top + kRowHeight);
-            canvas_.text(font_icon_, row_is_dir ? kGlyphFolderRow : kGlyphDocument,
-                         row_icon, DT_CENTER | DT_VCENTER,
-                         selected ? theme_.text : theme_.text2);
+            // Native file-type icon in its own 16px slot (60..76), after the
+            // 18px staging checkbox (36..54) in folder view.
+            RECT row_icon = logical_rect(dpi_, 60, row_top, 76, row_top + kRowHeight);
+            const bool icon_is_dir = row_is_dir || row_is_up || row_name == L"..";
+            const HICON row_hicon =
+                browse_mode() ? icon_for_name(row_icon_name, icon_is_dir)
+                              : icon_for_path(row_icon_path, icon_is_dir);
+            if (row_hicon) {
+                const int isz = S(16, dpi_);
+                DrawIconEx(canvas_.dc(),
+                           row_icon.left + (row_icon.right - row_icon.left - isz) / 2,
+                           row.top + (row.bottom - row.top - isz) / 2, row_hicon,
+                           isz, isz, 0, nullptr, DI_NORMAL);
+                canvas_.sync_gdi();
+            } else {
+                canvas_.text(font_icon_,
+                             icon_is_dir ? kGlyphFolderRow : kGlyphDocument,
+                             row_icon, DT_CENTER | DT_VCENTER,
+                             selected ? selected_text : theme_.text2);
+            }
             if (browse_mode()) {
                 canvas_.text(font_label_,
                              fit_text(row_name, name_r - name_l, font_label_),
                              logical_rect(dpi_, name_l, row_top, name_r,
                                           row_top + kRowHeight),
-                             DT_LEFT | DT_VCENTER, theme_.text);
+                             DT_LEFT | DT_VCENTER,
+                             selected ? selected_text : theme_.text);
                 canvas_.text(font_label_, format_number(row_size),
                              logical_rect(dpi_, size_l, row_top, size_r,
                                           row_top + kRowHeight),
-                             DT_RIGHT | DT_VCENTER, theme_.text);
+                             DT_RIGHT | DT_VCENTER,
+                             selected ? selected_text : theme_.text);
                 canvas_.text(font_label_, row_packed,
                              logical_rect(dpi_, packed_l, row_top, packed_r,
                                           row_top + kRowHeight),
-                             DT_RIGHT | DT_VCENTER, theme_.text);
+                             DT_RIGHT | DT_VCENTER,
+                             selected ? selected_text : theme_.text);
                 canvas_.text(font_small_,
                              fit_text(row_type, type_r - type_l, font_small_),
                              logical_rect(dpi_, type_l, row_top, type_r,
                                           row_top + kRowHeight),
-                             DT_LEFT | DT_VCENTER, theme_.text2);
+                             DT_LEFT | DT_VCENTER,
+                             selected ? selected_text2 : theme_.text2);
                 canvas_.text(font_small_,
                              fit_text(row_modified, mod_r - mod_l, font_small_),
                              logical_rect(dpi_, mod_l, row_top, mod_r,
                                           row_top + kRowHeight),
-                             DT_LEFT | DT_VCENTER, theme_.text2);
+                             DT_LEFT | DT_VCENTER,
+                             selected ? selected_text2 : theme_.text2);
                 canvas_.text(font_small_, row_crc,
                              logical_rect(dpi_, crc_l, row_top, crc_r,
                                           row_top + kRowHeight),
-                             DT_RIGHT | DT_VCENTER, theme_.text2);
+                             DT_RIGHT | DT_VCENTER,
+                             selected ? selected_text2 : theme_.text2);
             } else {
+                if (row_is_up) {
+                    // Parent-folder icon above normally covers this slot;
+                    // the ".." glyph is only the no-icon fallback.
+                    if (!row_hicon)
+                        canvas_.text(font_button_, L"..", row_icon,
+                                     DT_CENTER | DT_VCENTER, theme_.text);
+                } else {
+                    // Staging checkbox in the icon slot (solid accent when in).
+                    const RECT box = logical_rect(
+                        dpi_, 36, row_top + (kRowHeight - 18) / 2, 54,
+                        row_top + (kRowHeight + 18) / 2);
+                    if (row_staged) {
+                        canvas_.boxed(box.left, box.top, box.right, box.bottom,
+                                      MulDiv(4, dpi_, 96), theme_.accent, theme_.accent);
+                        canvas_.text(font_icon_, L"\uE73E", box,
+                                     DT_CENTER | DT_VCENTER, theme_.on_accent);
+                    } else if (selected && has_focus_) {
+                        // On the focused selection the empty box must blend
+                        // into the highlight (highlight-text edge), not float
+                        // as a white square.
+                        canvas_.boxed(box.left, box.top, box.right, box.bottom,
+                                      MulDiv(4, dpi_, 96), selected_fill, selected_text);
+                    } else {
+                        canvas_.boxed(box.left, box.top, box.right, box.bottom,
+                                      MulDiv(4, dpi_, 96), theme_.control, theme_.border);
+                    }
+                }
                 canvas_.text(font_label_,
                              fit_text(row_name, name_r - name_l, font_label_),
                              logical_rect(dpi_, name_l, row_top, name_r,
                                           row_top + kRowHeight),
-                             DT_LEFT | DT_VCENTER, theme_.text);
-                canvas_.text(font_label_, format_size(row_size),
+                             DT_LEFT | DT_VCENTER,
+                             selected ? selected_text : theme_.text);
+                canvas_.text(font_label_,
+                             (row_is_dir || row_is_up) ? std::wstring(L"—")
+                                                      : format_size(row_size),
                              logical_rect(dpi_, size_l, row_top, size_r,
                                           row_top + kRowHeight),
-                             DT_RIGHT | DT_VCENTER, theme_.text);
+                             DT_RIGHT | DT_VCENTER,
+                             selected ? selected_text : theme_.text);
                 canvas_.text(font_label_,
                              fit_text(row_type, type_r - type_l, font_label_),
                              logical_rect(dpi_, type_l, row_top, type_r,
                                           row_top + kRowHeight),
-                             DT_LEFT | DT_VCENTER, theme_.text2);
+                             DT_LEFT | DT_VCENTER,
+                             selected ? selected_text2 : theme_.text2);
                 canvas_.text(font_label_, row_modified,
                              logical_rect(dpi_, mod_l, row_top, mod_r,
                                           row_top + kRowHeight),
-                             DT_LEFT | DT_VCENTER, theme_.text2);
+                             DT_LEFT | DT_VCENTER,
+                             selected ? selected_text2 : theme_.text2);
             }
-            if (!browse_mode()) {
+            if (!browse_mode() && row_staged) {
                 const RECT remove = row_remove_rect(v);
                 const bool remove_hover = !busy && pt_in(remove, hover_pt_);
                 if (remove_hover)
@@ -2915,6 +4577,27 @@ void MainWindow::paint(HDC target)
             }
         }
     }
+    // Rubber-band selection outline (row-extend selection happens in
+    // WM_MOUSEMOVE; the band itself is the outline only — the owner-drawn
+    // Canvas has no alpha-composited fill pass, so a translucent Explorer
+    // fill is deferred to avoid obscuring row text during the drag).
+    if (drag_select_active_ && hover_pt_.x >= 0) {
+        const int bl = std::max({std::min(drag_start_pt_.x, hover_pt_.x),
+                                 lay.rows_area.left});
+        const int br = std::min({std::max(drag_start_pt_.x, hover_pt_.x),
+                                 lay.rows_area.right});
+        const int bt = std::max({std::min(drag_start_pt_.y, hover_pt_.y),
+                                 lay.rows_area.top});
+        const int bb = std::min({std::max(drag_start_pt_.y, hover_pt_.y),
+                                 lay.rows_area.bottom});
+        if (br > bl + S(2, dpi_) && bb > bt + S(2, dpi_)) {
+            const int t = std::max(1, S(1, dpi_));
+            canvas_.fill_rect(bl, bt, br, bt + t, theme_.accent);
+            canvas_.fill_rect(bl, bb - t, br, bb, theme_.accent);
+            canvas_.fill_rect(bl, bt, bl + t, bb, theme_.accent);
+            canvas_.fill_rect(br - t, bt, br, bb, theme_.accent);
+        }
+    }
     {
         std::wstring hint;
         const int visible = visible_row_count();
@@ -2923,8 +4606,8 @@ void MainWindow::paint(HDC target)
             hint = more ? L"Scroll for more · Double-click a folder to open it · Ctrl/Shift-click to select."
                         : L"Double-click a folder to open it · Ctrl/Shift-click to select · Drag entries out to copy them.";
         } else {
-            hint = more ? L"Scroll for more items · Double-click an archive row to open it."
-                        : L"Double-click an archive row to open it.";
+            hint = more ? L"Scroll for more · Click to select · Tick the checkbox to stage · Double-click to open."
+                        : L"Click to select · Tick the checkbox to stage · Double-click a folder or archive to open it.";
         }
         canvas_.text(font_small_, hint, lay.list_hint, DT_LEFT | DT_VCENTER,
                      theme_.text2);
@@ -2950,8 +4633,10 @@ void MainWindow::paint(HDC target)
     {
         const RECT& track = lay.progress_bar;
         const double fraction = std::clamp(snapshot.fraction, 0.0, 1.0);
+        // Win11 progress: thin (~5px logical) solid neutral track, flat
+        // solid system-accent fill, rounded ends. No stripes/gradient.
         canvas_.round_fill(track.left, track.top, track.right, track.bottom,
-                           S(3, dpi_), fraction > 0.0 ? theme_.track : theme_.border);
+                           S(3, dpi_), theme_.border);
         if (fraction > 0.0) {
             const int fill_right =
                 track.left + static_cast<int>((track.right - track.left) * fraction);
@@ -2966,7 +4651,7 @@ void MainWindow::paint(HDC target)
         swprintf(percent, sizeof(percent) / sizeof(percent[0]), L"%d%%",
                  static_cast<int>(fraction * 100.0 + 0.5));
         std::wstring label;
-        if (busy || snapshot.finished) {
+        if (busy) {
             label = percent;
             if (!snapshot.phase.empty())
                 label += L" — " + snapshot.phase;
@@ -2981,9 +4666,7 @@ void MainWindow::paint(HDC target)
                      fit_text(label, S(560, dpi_), font_status_), lay.progress_text,
                      DT_LEFT | DT_VCENTER,
                      (!busy && status_is_error_) ? theme_.bad
-                                                  : (busy || snapshot.finished
-                                                         ? theme_.accent
-                                                         : theme_.text2));
+                                                  : theme_.text2);
 
         std::wstring current;
         if (snapshot.finished && snapshot.ok)
@@ -3011,12 +4694,14 @@ void MainWindow::paint(HDC target)
             summary = std::to_wstring(browse_entries_.size()) +
                       (browse_entries_.size() == 1 ? L" entry · " : L" entries · ") +
                       format_size(total_bytes);
-        } else {
+        } else if (!items_.empty()) {
             for (const ListItem& item : items_)
                 total_bytes += item.size;
             summary = std::to_wstring(items_.size()) +
-                      (items_.size() == 1 ? L" item · " : L" items · ") +
+                      (items_.size() == 1 ? L" item staged · " : L" items staged · ") +
                       format_size(total_bytes);
+        } else {
+            summary = folder_summary_text();
         }
         if (!busy)
             canvas_.text(font_small_, summary, lay.summary_text,
