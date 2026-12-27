@@ -1,11 +1,6 @@
 # Format support truth table
 
-Verified by `scripts\test_corpus_matrix.ps1` (deterministic corpus:
-20 images + 20 music WAVs + 20 docs = 60 files). Every external fixture
-must list/test/extract hash-exact through the app, and every self-write
-row (prefix `w-`) must roundtrip through the app AND open in the stock
-external reader where one exists (`x-` rows). Benchmarks live in
-`scripts\bench_zip.ps1` (integrity-gated; see its CSV report).
+Normative support matrix. Verified by `scripts\test_corpus_matrix.ps1` (60-file deterministic corpus): every external fixture must list/test/extract hash-exact, every self-write row (`w-`) must roundtrip in-app and open in the stock external reader where one exists (`x-` rows). Benchmarks: `scripts\bench_zip.ps1` (integrity-gated). Re-run the matrix and update this table in the same change as any format change.
 
 | Extension | Read (list/test/extract) | Write | Notes |
 |---|---|---|---|
@@ -30,20 +25,6 @@ external reader where one exists (`x-` rows). Benchmarks live in
 | `.001` etc. (split volumes) | Yes (.001/.partN/.z01 sets) | No | Volumes are concatenated (spooled) then read as one stream; RAR sets chain inside UnRAR instead |
 | `.tz`, `.z`, `.lzh`, `.lz` | No | No | Obscure/legacy; `.lz` (lzop) is GPL and deliberately excluded |
 
-## Integrity torture: the ZIP chain
+Integrity tripwire: `scripts\test_zip_chain.ps1` chains zip → 7z → tar.xz → lcp → zipx → zip over a diverse corpus, SHA256-verifying the full tree after every hop; run it after any codec/container/dispatch change.
 
-`scripts\test_zip_chain.ps1` is the corruption tripwire. It builds a
-deliberately diverse corpus (20 text files across 10 extensions, 10
-audio across 5, 10 images across 5, 10 data files across 5 — all
-distinct content), packs a seed ZIP, then chains
-zip → 7z → tar.xz → lcp → zipx → zip, extracting after every hop and
-SHA256-comparing the full tree against the original manifest. Any
-mismatch at any hop is a hard FAIL. Run it after any codec, container
-or dispatch change; benchmarks (`scripts\bench_zip.ps1`) reuse the
-same integrity gate before quoting speed/ratio numbers.
-
-Installer associations (`kAssocExts`, setup + shell_settings mirrors)
-list **only** formats the app really opens (every row marked Yes above
-except `.001`, which is too generic to claim globally): every offered
-extension really opens. Re-run the matrix after any format change and
-update this table in the same commit.
+Installer associations (`kAssocExts`, setup + shell_settings mirrors) list only formats really opened (every row marked Yes except `.001`, too generic to claim globally), so every offered extension really opens.

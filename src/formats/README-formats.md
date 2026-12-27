@@ -1,89 +1,63 @@
 # formats — foreign-format interop (`src/formats/`)
 
-Implements `formats.h` exactly: `sniff_format`, `zip_write`, `any_extract`,
-`any_list`, `any_test`. Streaming only; no whole archive is held in memory.
-Never shells out to `7z.exe` or any external tool. Never writes RAR.
+Normative format truth table: `docs\formats-support.md` (do not duplicate
+its matrix here; update both in the same change as any format change).
+This file describes the module shape; that document says what is
+supported, read/write, and how it is verified.
 
-## Supported
+## API (`formats.h`, implemented in `formats.cpp` + `rar_reader.cpp`)
 
-| Kind | Sniff magic | Read (list/extract/test) | Write |
-|---|---|---|---|
-| ZIP (`PK\x03\x04`, empty `PK\x05\x06`) | yes | store + deflate, ZIP64 (central/local/EOCD), data-descriptor entries tolerated via central sizes, CRC + size verified | store (empty/dir) + deflate (zlib level 6, raw), ZIP64 extra when sizes/offset overflow, UTF-8 name flag (bit 11), directory entries, seek-back header fill (no data descriptors), recursive walk |
-| TAR (plain) | `ustar` at 257, else header-checksum heuristic | ustar prefix, GNU longname (`L`), PAX (`x`/`g`: `path`, `size`), dirs, regular files; links listed/skipped on extract | — |
-| GZ single file | `1F 8B` (+ first decompressed block is not a TAR header) | name from gzip `FNAME` header, else archive base name minus `.gz`/`.tgz`; multi-member gzip continued; trailer CRC enforced by zlib | — |
-| TAR.GZ | `1F 8B` + TAR header in first decompressed block | streamed TAR over own inflate (`windowBits 31`) | — |
-| LCP | `LCPVOL01` | sniff only here (native reader lives in core) | — |
-| BZ2, XZ, ZST, 7Z, RAR, ISO | sniffed (`BZh`, `FD 37 7A`, `28 B5 2F FD`, `37 7A BC AF 27 1C`, `Rar!`, `CD001` @32769) | **unsupported** — clean English error, `false` | — |
+- `sniff_format(path)` — magic sniffing. Returns `lcp`, `zip`, `gz`,
+  `bz2`, `xz`, `zst`, `lz4`, `7z`, `rar`, `cab`, `iso` (CD001 at 32769),
+  or `tar` (ustar at 257, else header-checksum heuristic). Brotli and
+  legacy LZMA-alone have no magic: `.br` / `.lzma` extension fallback.
+  Unknown → `""`.
+- `zip_write(inputs, zip_path, progress, error, zip_method=8,
+  zstd_level=3, deflate_level=6, threads=0)` — parallel ZIP writer:
+  entries compress independently (libdeflate for method 8, vendored zstd
+  for method 93), then local headers + central directory are written
+  sequentially.
+- `archive_write(inputs, archive_path, effort, threads, progress,
+  error)` — extension-driven write dispatch: `.zip` (deflate) / `.zipx`
+  (Zstd method 93), `.cab` (MSZIP), `.7z` (solid LZMA2), TAR variants
+  (`.tar`, `.tar.gz/.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.tar.lz4`,
+  `.tar.br`), and single-file `.gz/.zst/.lz4/.bz2/.xz/.br` (exactly one
+  file). `effort` 0–3 maps fast/default/maximum/ultra (Store/Fast→0,
+  Default→1, Maximum→2, Ultra→3 in the core dispatch). Anything else is
+  a clean "Unsupported output format" error.
+- `any_extract` / `any_extract_entries` / `any_list` / `any_test` —
+  sniff-dispatched read side for ZIP, TAR and the single-file codecs
+  (detecting TAR inside `.tar.*` streams), plus CAB, 7z, ISO and RAR.
+  Note: the `lc_api` dispatcher in `container.cpp` only routes
+  zip/tar/gz kinds into `any_extract_entries`; other kinds still work
+  through `any_extract`/`any_list`/`any_test`.
 
-Path traversal protection on every extract path (ZIP, TAR, GZ): entries that
-are absolute, carry a drive letter, or contain a `..` component are rejected
-before anything is written for that entry; partial output files are removed
-on any error/cancel. Corrupt or truncated input returns `false` with an
-error string — never a partial success.
+All processing is in-process: no shell-out to `7z.exe` or any external
+tool (no process-creation calls in `formats.cpp`), and RAR is never
+written. Extract paths go through `safe_relative` (absolute, drive-letter
+and `..` entries rejected); corrupt or truncated input returns `false`
+with an English error string. A `false` progress callback aborts the job.
 
-Progress/cancellation: `zip_write` reports uncompressed bytes done/total;
-ZIP extract/test reports by uncompressed bytes; TAR/GZ streaming reports by
-underlying archive bytes consumed. A `false` callback return aborts, deletes
-the partial output archive/file, and sets error `Cancelled.`.
+## Linked codecs
 
-## libarchive spike — outcome: SKIPPED
+`scripts\build-objects.ps1` compiles `formats.cpp` + `rar_reader.cpp`
+and the vendored sets, and `scripts\build.bat` links them into the
+GUI/CLI/tests/selftest binaries: zstd, LZMA SDK (XZ/7z coders, PPMd,
+BCJ, delta), FAST-LZMA2, zlib (gzip), libdeflate (ZIP deflate), bzip2,
+LZ4 frame, Brotli, xxHash, and UnRAR 7.3.3 (read-only RAR). That script
+is the build-integration record for the vendored source lists.
 
-Time-boxed spike performed during this implementation:
+## Libarchive spike — outcome: SKIPPED (historical)
 
-- `C:\msys64` does not exist on this machine: no pacman, no
-  `archive.h`, no `libarchive.a` (UCRT64 or MinGW64) to link against.
-- Vendoring and building libarchive + its MinGW dependency chain
-  (expat/libxml2/nettle/openssl/xz/zstd/bzip2) from source does not fit the
-  spike budget and risks exactly the static-link pain `plan.md` flags.
-- The system `tar.exe` (bsdtar/libarchive 3.8.9) and `7z.exe` exist, but
-  shipped code must never shell out to them (distribution, parsing, AV
-  false positives), so they were used only to *create test archives*.
+The original spike found no MSYS2/libarchive on the build machine and
+did not vendor it. That is now moot for coverage: the hand-written
+readers above cover the formats in `docs\formats-support.md`. The spike
+note is kept only as history; do not treat 7z/RAR/TAR.BZ2/TAR.XZ/TAR.ZST
+as sniff-only — they are implemented, subject to that table's limits.
 
-Consequence: 7z/RAR reading and TAR.BZ2/TAR.XZ/TAR.ZST stay sniffed-but-
-unsupported until either (a) an MSYS2 UCRT64 static libarchive + headers are
-vendored pinned, or (b) hand-written minimal readers for those containers
-land. Do not advertise those formats as readable until then.
+## Verification
 
-## Build integration (for the parent `scripts/build.bat`)
-
-Add `src/formats/formats.cpp` plus the vendored zlib translation units
-(their own `#include "zlib.h"` resolves relative to `third_party/zlib/`;
-`formats.cpp` includes `../../third_party/zlib/zlib.h`, so **no extra `-I`
-is required**):
-
-```
-src\formats\formats.cpp
-third_party\zlib\adler32.c
-third_party\zlib\crc32.c
-third_party\zlib\deflate.c
-third_party\zlib\inflate.c
-third_party\zlib\inffast.c
-third_party\zlib\inftrees.c
-third_party\zlib\trees.c
-third_party\zlib\zutil.c
-```
-
-No new defines. No new link libraries (`libstdc++fs` is not needed with
-GCC 16; `std::filesystem` is in the standard library). `uncompress`,
-`infback`, `compress`, `gzread`/`gzwrite` etc. are intentionally excluded —
-this code uses only streaming `deflate`/`inflate` + `crc32`.
-
-## Verified in TEMP (phase 1, test exe linked formats.cpp + zlib above)
-
-- `zip_write` roundtrip (dirs, empty file, 200 KB repetitive file, binary
-  0..255, unicode filename) → own list/test/extract; SHA-256 of every
-  extracted file equal to the originals (`Get-FileHash`).
-- System 7-Zip 26.06 `t` on our ZIP: `Everything is Ok`, exit 0.
-- System `tar.exe` (bsdtar 3.8.9) archives `sys.tar` and `sys.tar.gz`,
-  and a 7-Zip-created ZIP: sniff/list/test/extract all OK, hashes equal.
-- Single-file `.gz`: correct name + content.
-- PAX tar.gz with a 120-char filename: correct long name extracted.
-- Empty ZIP: sniff `zip`, test/extract OK.
-- Corrupt byte in ZIP deflate data and in TAR.GZ mid-stream, and a
-  truncated ZIP: `any_test` returns false with a clean error.
-- Traversal ZIP (`../evil.txt`, `C:/evil2.txt`): extract rejected,
-  nothing written outside the destination.
-- Sniff-only magics (crafted): `lcp`, `zst`, `rar`, `iso` all detected.
-- Unsupported clean errors: `bz2`, `xz`, real `.7z` all return false.
-  - TAR.GZ corruption was caught by header checksum; gzip trailer CRC is
-    also enforced by the drain-to-stream-end in the GZ/TAR reader.
+Support claims are verified by `scripts\test_corpus_matrix.ps1` and
+`scripts\test_zip_chain.ps1`, gated in `docs\formats-support.md`.
+Re-run them after any codec/container/dispatch change; this README does
+not carry its own test log.
