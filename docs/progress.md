@@ -1,7 +1,6 @@
 # Progress and measured results
 
-Living dated record of measured support, speeds and ratios. Numbers are copied from harness output only - never from memory; a claim without a dated row here is not a claim. Update procedure: `skills\lightcompressor-qa\SKILL.md` § Progress record. Format truth table: `docs\formats-support.md` (normative).
-Pre-purge original (complete, 2026-12-27): `docs\history\progress-pre-purge-2026-12-27.md`.
+Living dated record of measured support, speeds and ratios. Numbers are copied from harness output only - never from memory; a claim without a dated row here is not a claim. Update procedure: append dated rows copied from real harness output. Format truth table: `docs\formats-support.md` (normative).
 
 ## Support summary (2026-12-26)
 

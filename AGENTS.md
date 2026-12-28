@@ -46,7 +46,7 @@ Read `docs/agents/memory.md` first and update it at task close.
   `test_roundtrip/pipeline/formats/edges/edges2/nested/shell/corpus_matrix/zip_chain.ps1`,
   `bench*.ps1`. `test_ui.ps1` targets the installed copy in `%ProgramFiles%\LightCompressor`;
   do not run in read-only/agent phases. `scripts\release-local.ps1` packages `dist\` locally
-  only (no tag/push/upload).
+  only (no tag/push/upload); local release/install/relaunch is part of the global delivery rule.
 
 ## DEV sandbox and safety
 

@@ -1,6 +1,6 @@
 # Shell integration and installer
 
-Living spec. Full 2026-12-26 research (WinRAR reference findings, sibling comparison, web guidance) is preserved in `docs\history\shell-integration-research.md` and is not normative where code differs.
+Living spec; current code and tests are normative where this differs.
 
 ## Invariants
 

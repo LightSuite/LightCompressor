@@ -1,6 +1,6 @@
 # UX basics checklist (modeled on WinRAR)
 
-Living checklist the UI work is graded against; update it in the same change that implements or verifies an item. Deferred items stay listed until done. Full 2026-12-26 verification narrative (including the `CS_DBLCLKS` root-cause record) is in `docs\history\ux-winrar-basics-2026-12-26.md`.
+Living checklist the UI work is graded against; update it in the same change that implements or verifies an item. Deferred items stay listed until done.
 
 ## Navigation
 

@@ -1,6 +1,6 @@
 # Native format and virtual drive
 
-Living reference. Full 2026-12-26 research (design alternatives, licence/pricing checks, candidate engines) is preserved in `docs\history\formats-and-virtual-drive-research.md` and is not normative where it differs from code.
+Living reference; current code and tests are normative where this differs.
 
 ## `.lcp` native container (implemented: `src\core\container.cpp`, format v3)
 
