@@ -8,7 +8,7 @@ Tiny portable Win32 GUI + CLI compressor (C++17, MinGW-w64, static; system DLLs 
 - Phase 1 (default; investigation, tests, subagents, audits, docs/rules): never launch/close/kill/elevate/install/schedule any app, send synthetic input, trigger UAC, or touch the user's live session; pure tests, static review, temp-isolated sandbox only; report what was not verified live. Never kill a running exe to unblock a build — report the lock.
 - Phase 2 delivery (parent session only, code changes, user present or explicit in-session request; subagents never deliver): ends with the latest build running for the user per the delivery recipe below, verified by process/window + SHA256 vs `build\`, left open; if a check fails or launch is blocked, report actual output and which build remains. Docs/audit tasks end at phase 1.
 - Delivery recipe: `scripts\build.bat`, then launch `build\LightCompressor.exe` (non-elevated), verify title `LightCompressor v<version>` and hash vs build output.
-- Tests by phase: iterating = `scripts\build.bat skip-tests` + pure test exe if pure logic changed; full gate (build, tests, installer sandbox, visual) only at delivery/pre-release/release. Never leave temp binaries, scratch data, or helper processes behind.
+- Tests by phase: iterating = `scripts\build.bat skip-tests` + pure test exe if pure logic changed; full gate only at pre-release/release; delivery = build/tests + verify hash. Never leave temp binaries, scratch data, or helper processes behind.
 - Git/language: never commit/push/tag/publish unless asked; Conventional Commits, English, imperative, lowercase. Chat Spanish; code/docs/artifacts English; never expose personal paths.
 
 ## Commands
@@ -65,7 +65,7 @@ Tiny portable Win32 GUI + CLI compressor (C++17, MinGW-w64, static; system DLLs 
 
 ## Skills and docs
 
-- `skills\lightcompressor-ui\SKILL.md` — windowless PNG render gate: tests-only render command + rule (open every PNG before done).
+- `skills\lightcompressor-ui\SKILL.md` - optional windowless PNG render tools (lean/risk-based; pre-release matrix).
 - `skills\lightcompressor-engineering\SKILL.md` — implementation invariants + shared-state detail.
 - `skills\lightcompressor-qa\SKILL.md` — repo QA cases citing the canonical elevated QA contract in `windows_tools\AGENTS.md`.
 - `docs\formats-support.md` (normative format truth table), `docs\progress.md` (measured record), `docs\shell-integration.md`, `docs\formats-and-virtual-drive.md`, `docs\ux-winrar-basics.md`, `docs\pending.md`; executed narratives in `docs\history\`.
