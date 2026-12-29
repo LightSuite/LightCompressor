@@ -1,6 +1,6 @@
-# Association-grid format sweep: every extension offered in the setup
-# Associate grid (LCP ZIP 7Z RAR TAR GZ BZ2 XZ ZST LZ4 CAB Z LZH LZ ZIPX
-# 001 ISO) gets a real fixture and list/extract/test runs.
+# Archive format sweep (incl. unsupported legacy .Z/.LZH/.LZ rejection);
+# current supported association list lives in src\assoc_support.h and
+# docs\formats-support.md (normative matrix: scripts\test_corpus_matrix.ps1).
 # Supported formats must round-trip bit-exact; sniffed-but-unsupported
 # ones must fail cleanly ("unsupported", no crash/hang, no output files).
 $ErrorActionPreference = "Continue"

@@ -27,4 +27,4 @@ Normative support matrix. Verified by `scripts\test_corpus_matrix.ps1` (60-file 
 
 Integrity tripwire: `scripts\test_zip_chain.ps1` chains zip → 7z → tar.xz → lcp → zipx → zip over a diverse corpus, SHA256-verifying the full tree after every hop; run it after any codec/container/dispatch change.
 
-Installer associations (`kAssocExts`, setup + shell_settings mirrors) list only formats really opened (every row marked Yes except `.001`, too generic to claim globally), so every offered extension really opens.
+Installer/Options associations, Explorer open-with/context-menus and the browse fallback all read the shared supported list in `src\assoc_support.h`: read+write formats above plus read-only `.rar`, `.lzma` and `.iso` (browsing/extraction only; `.rar/.lzma/.iso` are not write formats), with `.001` recognized for shell browsing but not offered as a default association (too generic to claim globally). Unsupported `.tz/.z/.lzh/.lz` are deliberately absent from every offer list, so Windows never routes them to LightCompressor.

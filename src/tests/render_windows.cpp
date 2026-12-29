@@ -1701,6 +1701,99 @@ void ux_flow_columns(UxRun& ux, const Theme& theme)
                      "browse Packed hidden: later columns shift left, stored widths and explicit CRC width kept");
     }
 
+    // s08b: column alignment has one shared spec for header + cells (Name/Type/
+    // Modified left; Size/Packed/CRC32 right) and actually rasterizes aligned.
+    {
+        MainWindow wa;
+        ux_init_main(wa, theme, ux.dpi);
+        seed_browse_view(wa, false);
+        wa.reset_columns_default();
+        const MainWindow::Layout lay = wa.layout();
+        const bool expected_right[6] = {false, true, true, false, false, true};
+        bool spec_ok = true;
+        for (int c = 0; c < 6; ++c) {
+            spec_ok = spec_ok && kColumnSpecs[c].label != nullptr &&
+                      column_align_flag(c) == (expected_right[c] ? DT_RIGHT : DT_LEFT);
+        }
+        bool pixels_ok = false;
+        DibDC d;
+        if (d.create(scaled(MainWindow::kLogicalWidth, ux.dpi),
+                     scaled(MainWindow::kLogicalHeight, ux.dpi), theme.card)) {
+            wa.paint(d.mem);
+            const uint32_t bg = ((static_cast<uint32_t>(theme.card) & 0xffu) << 16) |
+                                (static_cast<uint32_t>(theme.card) & 0xff00u) |
+                                ((static_cast<uint32_t>(theme.card) >> 16) & 0xffu);
+            auto ink_bounds = [&](int col, const RECT& band, int& out_l, int& out_r) {
+                const int x0 = std::max(dev_x(lay.col_l[col]), dev_x(lay.cols_view_l)) +
+                               scaled(1, ux.dpi);
+                const int x1 = std::min(dev_x(lay.col_r[col]), dev_x(lay.cols_view_r)) -
+                               scaled(2, ux.dpi);
+                const int y0 = band.top + scaled(3, ux.dpi);
+                const int y1 = band.bottom - scaled(3, ux.dpi);
+                out_l = x1;
+                out_r = x0 - 1;
+                for (int y = y0; y < y1; ++y) {
+                    for (int x = x0; x < x1; ++x) {
+                        const uint32_t p = d.at(x, y);
+                        const int dr = static_cast<int>((p >> 16) & 0xff) -
+                                       static_cast<int>((bg >> 16) & 0xff);
+                        const int dg = static_cast<int>((p >> 8) & 0xff) -
+                                       static_cast<int>((bg >> 8) & 0xff);
+                        const int db = static_cast<int>(p & 0xff) -
+                                       static_cast<int>(bg & 0xff);
+                        if (std::abs(dr) + std::abs(dg) + std::abs(db) > 24) {
+                            out_l = std::min(out_l, x);
+                            out_r = std::max(out_r, x);
+                        }
+                    }
+                }
+            };
+            const RECT hdr = lay.col_header;
+            const RECT cell = wa.row_rect(1);
+            pixels_ok = true;
+            for (int c = 0; c < 6; ++c) {
+                int hl = 0, hr = 0, cl = 0, cr = 0;
+                ink_bounds(c, hdr, hl, hr);
+                ink_bounds(c, cell, cl, cr);
+                const int x0 = dev_x(lay.col_l[c]);
+                const int x1 = dev_x(lay.col_r[c]);
+                const int edge = scaled(8, ux.dpi);
+                const int margin = scaled(6, ux.dpi);
+                const bool right = expected_right[c];
+                const bool h_ok = right ? (hr >= x1 - edge && hl > x0 + margin)
+                                        : (hl <= x0 + edge && hr < x1 - margin);
+                const bool c_ok = right ? (cr >= x1 - edge && cl > x0 + margin)
+                                        : (cl <= x0 + edge && cr < x1 - margin);
+                pixels_ok = pixels_ok && hl <= hr && cl <= cr && h_ok && c_ok;
+            }
+            d.destroy();
+        }
+        ux.step_main(wa, "s08b_column_alignment_shared",
+                     spec_ok && pixels_ok,
+                     "header/cell alignment from shared spec: Name/Type/Modified left, Size/Packed/CRC32 right");
+    }
+
+    // s08c: archive/open fallback recognizes exactly the supported list
+    // (browse/extract formats incl. read-only + .001), never unsupported legacy.
+    {
+        const bool ok = looks_like_archive(L"backup.lcp") && looks_like_archive(L"a.zip") &&
+                        looks_like_archive(L"a.zipx") && looks_like_archive(L"a.7z") &&
+                        looks_like_archive(L"a.rar") && looks_like_archive(L"a.tar") &&
+                        looks_like_archive(L"a.tar.gz") && looks_like_archive(L"a.tgz") &&
+                        looks_like_archive(L"a.tar.bz2") && looks_like_archive(L"a.tar.xz") &&
+                        looks_like_archive(L"a.tar.zst") && looks_like_archive(L"a.tar.lz4") &&
+                        looks_like_archive(L"a.tar.br") && looks_like_archive(L"a.gz") &&
+                        looks_like_archive(L"a.bz2") && looks_like_archive(L"a.xz") &&
+                        looks_like_archive(L"a.zst") && looks_like_archive(L"a.lz4") &&
+                        looks_like_archive(L"a.br") && looks_like_archive(L"a.lzma") &&
+                        looks_like_archive(L"a.cab") && looks_like_archive(L"a.iso") &&
+                        looks_like_archive(L"a.001") && !looks_like_archive(L"a.tz") &&
+                        !looks_like_archive(L"a.Z") && !looks_like_archive(L"a.lzh") &&
+                        !looks_like_archive(L"a.lz") && !looks_like_archive(L"a.txt");
+        ux.step_main(win, "s08c_supported_archive_exts", ok,
+                     "open-as-archive recognizes all 23 supported formats and rejects .tz/.Z/.lzh/.lz");
+    }
+
     // s09: no drift — stored widths/boundaries are stable across splitter and
     // pane/window resizes; leftover space stays to the right (no squeeze).
     {

@@ -1,9 +1,15 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#include <windows.h>
 
 #include "../app_identity.h"
 #include "../app_version.h"
+#include "../assoc_support.h"
 #include "assoc_hash.h"
 #include "ui_scale.h"
 
@@ -24,9 +30,9 @@ int main()
 {
     CHECK(LIGHTCOMPRESSOR_VERSION_MAJOR == 0);
     CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 2);
-    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 0);
-    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.0") == 0);
-    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.0") == 0);
+    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 1);
+    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.1") == 0);
+    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.1") == 0);
 
     // DEV identity (src/app_identity.h): off by default, DEV variants on,
     // prod variants again when switched back off.
@@ -219,6 +225,81 @@ int main()
     CHECK(compute_legacy_hash(legacy) == std::string("U6Es7iiWOJU="));
     CHECK(compute_legacy_hash(L"").empty());
     CHECK(compute_legacy_hash(L"ab").empty());
+
+    // Association/support list audit (docs/formats-support.md): every offered
+    // extension is truly openable; unsupported legacy formats are absent from
+    // the shared install/shell list and from the deployed shell manifest.
+    {
+        using namespace lc::assoc;
+        CHECK(kInstallAssocCount == 22);
+        const wchar_t* const writable[] = {
+            L".lcp", L".zip", L".zipx", L".7z", L".tar", L".tar.gz", L".tgz",
+            L".tar.bz2", L".tar.xz", L".tar.zst", L".tar.lz4", L".tar.br", L".gz",
+            L".bz2", L".xz", L".zst", L".lz4", L".br", L".cab"};
+        for (const wchar_t* ext : writable)
+            CHECK(is_supported_ext(ext));
+        const wchar_t* const read_only[] = {L".rar", L".lzma", L".iso"};
+        for (const wchar_t* ext : read_only)
+            CHECK(is_supported_ext(ext));
+        CHECK(is_supported_ext(L".001"));
+        const wchar_t* const unsupported[] = {L".tz", L".z", L".lzh", L".lz"};
+        for (const wchar_t* ext : unsupported)
+            CHECK(!is_supported_ext(ext));
+        for (const AssocExt& a : kInstallAssocExts) {
+            const bool ro = std::wcscmp(a.ext, L".rar") == 0 ||
+                            std::wcscmp(a.ext, L".lzma") == 0 ||
+                            std::wcscmp(a.ext, L".iso") == 0;
+            CHECK(a.writable == !ro);
+        }
+
+        // Deployed shell manifest must mirror the shared list and never offer
+        // unsupported formats in open-with or context-menu registrations.
+        wchar_t exe[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::string manifest;
+        if (n > 0 && n < MAX_PATH) {
+            std::wstring dir(exe, n);
+            const size_t slash = dir.find_last_of(L"\\/");
+            if (slash != std::wstring::npos)
+                dir.resize(slash);
+            const std::wstring path = dir + L"\\..\\resources\\shellext\\AppxManifest.xml";
+            std::ifstream in(path.c_str(), std::ios::binary);
+            if (in)
+                manifest.assign(std::istreambuf_iterator<char>(in),
+                                std::istreambuf_iterator<char>());
+        }
+        CHECK(!manifest.empty());
+        auto has = [&](const std::string& needle) {
+            return manifest.find(needle) != std::string::npos;
+        };
+        auto narrow = [](const wchar_t* s) {
+            std::string out;
+            for (; s && *s; ++s)
+                out.push_back(static_cast<char>(*s));
+            return out;
+        };
+        // Manifest schema allows single-dot extensions only; multi-dot tar
+        // variants are associated by setup/shell_settings explicitly.
+        for (const AssocExt& a : kInstallAssocExts) {
+            const std::wstring ext = a.ext;
+            if (ext.find(L'.', 1) != std::wstring::npos)
+                continue;
+            CHECK(has("<uap:FileType>" + narrow(a.ext) + "</uap:FileType>"));
+        }
+        CHECK(has("<uap:FileType>.001</uap:FileType>"));
+        for (const wchar_t* ext : unsupported) {
+            CHECK(!has("<uap:FileType>" + narrow(ext) + "</uap:FileType>"));
+            CHECK(!has("Type=\"" + narrow(ext) + "\""));
+        }
+        // Context menu: all single-dot supported formats + .001, including
+        // .tgz/.br/.lzma that were previously missing.
+        const wchar_t* const menu_types[] = {
+            L".lcp", L".zip", L".zipx", L".7z", L".rar", L".tar", L".gz",
+            L".tgz", L".bz2", L".xz", L".zst", L".lz4", L".br", L".lzma",
+            L".cab", L".iso", L".001"};
+        for (const wchar_t* ext : menu_types)
+            CHECK(has("Type=\"" + narrow(ext) + "\""));
+    }
 
     // Resolution-adaptive UI DPI (1024x640 logical main window).
     CHECK(resolve_ui_dpi(96, 1920, 1040, 1024, 640) == 96);

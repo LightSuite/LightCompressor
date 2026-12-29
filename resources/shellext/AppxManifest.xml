@@ -25,7 +25,7 @@
   <Identity
     Name="LightCompressor.ShellExtension"
     Publisher="CN=Daniel Khadour"
-    Version="0.2.0.0"
+    Version="0.2.1.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
@@ -66,21 +66,21 @@
             <uap:SupportedFileTypes>
               <uap:FileType>.lcp</uap:FileType>
               <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.zipx</uap:FileType>
               <uap:FileType>.7z</uap:FileType>
               <uap:FileType>.rar</uap:FileType>
               <uap:FileType>.tar</uap:FileType>
+              <uap:FileType>.tgz</uap:FileType>
               <uap:FileType>.gz</uap:FileType>
               <uap:FileType>.bz2</uap:FileType>
               <uap:FileType>.xz</uap:FileType>
               <uap:FileType>.zst</uap:FileType>
               <uap:FileType>.lz4</uap:FileType>
+              <uap:FileType>.br</uap:FileType>
+              <uap:FileType>.lzma</uap:FileType>
               <uap:FileType>.cab</uap:FileType>
-              <uap:FileType>.z</uap:FileType>
-              <uap:FileType>.lzh</uap:FileType>
-              <uap:FileType>.lz</uap:FileType>
-              <uap:FileType>.zipx</uap:FileType>
-              <uap:FileType>.001</uap:FileType>
               <uap:FileType>.iso</uap:FileType>
+              <uap:FileType>.001</uap:FileType>
             </uap:SupportedFileTypes>
             <desktop7:ProgId>LightCompressor.Archive</desktop7:ProgId>
           </uap3:FileTypeAssociation>
@@ -136,10 +136,16 @@
             <desktop5:ItemType Type=".iso">
               <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
             </desktop5:ItemType>
-            <desktop5:ItemType Type=".lzh">
+            <desktop5:ItemType Type=".zipx">
               <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
             </desktop5:ItemType>
-            <desktop5:ItemType Type=".zipx">
+            <desktop5:ItemType Type=".tgz">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".br">
+              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type=".lzma">
               <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".001">

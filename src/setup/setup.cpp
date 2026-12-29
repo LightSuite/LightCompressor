@@ -40,6 +40,7 @@
 
 #include "app_version.h"
 #include "assoc_hash.h"
+#include "assoc_support.h"
 // "ui/..." (not bare names): the app build's -Isrc\ui would otherwise shadow
 // these self-contained copies (same header names, older Canvas API).
 #include "ui/gfx.h"
@@ -73,43 +74,9 @@ constexpr wchar_t kClsidString[] = L"{969644E8-1059-40CD-AB05-3AFE777D855D}";
 constexpr wchar_t kProgId[] = L"LightCompressor.Archive";
 constexpr wchar_t kPackageName[] = L"LightCompressor.ShellExtension";
 
-struct AssocExt {
-    const wchar_t* label; // checkbox label, e.g. L"ZIP"
-    const wchar_t* ext;   // with dot, e.g. L".zip"
-    bool default_on;
-};
-
-constexpr AssocExt kAssocExts[] = {
-    {L"LCP", L".lcp", true},         {L"ZIP", L".zip", true},
-    {L"ZIPX", L".zipx", true},       {L"7Z", L".7z", true},
-    {L"RAR", L".rar", true},         {L"TAR", L".tar", true},
-    {L"TAR.GZ", L".tar.gz", true},   {L"TGZ", L".tgz", true},
-    {L"TAR.BZ2", L".tar.bz2", true}, {L"TAR.XZ", L".tar.xz", true},
-    {L"TAR.ZST", L".tar.zst", true}, {L"TAR.LZ4", L".tar.lz4", true},
-    {L"TAR.BR", L".tar.br", true},   {L"GZ", L".gz", true},
-    {L"BZ2", L".bz2", true},         {L"XZ", L".xz", true},
-    {L"ZST", L".zst", true},         {L"LZ4", L".lz4", true},
-    {L"BR", L".br", true},           {L"LZMA", L".lzma", true},
-    {L"CAB", L".cab", true},         {L"ISO", L".iso", true},
-};
-constexpr size_t kAssocCount = std::size(kAssocExts);
-
-// Only formats the core actually opens are listed at all (setup +
-// shell_settings mirrors): every entry may become the effective default.
-bool opens_in_lightcompressor(const wchar_t* ext)
-{
-    return std::wcscmp(ext, L".lcp") == 0 || std::wcscmp(ext, L".zip") == 0 ||
-           std::wcscmp(ext, L".zipx") == 0 || std::wcscmp(ext, L".7z") == 0 ||
-           std::wcscmp(ext, L".rar") == 0 || std::wcscmp(ext, L".tar") == 0 ||
-           std::wcscmp(ext, L".tar.gz") == 0 || std::wcscmp(ext, L".tgz") == 0 ||
-           std::wcscmp(ext, L".tar.bz2") == 0 || std::wcscmp(ext, L".tar.xz") == 0 ||
-           std::wcscmp(ext, L".tar.zst") == 0 || std::wcscmp(ext, L".tar.lz4") == 0 ||
-           std::wcscmp(ext, L".tar.br") == 0 || std::wcscmp(ext, L".gz") == 0 ||
-           std::wcscmp(ext, L".bz2") == 0 || std::wcscmp(ext, L".xz") == 0 ||
-           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".lz4") == 0 ||
-           std::wcscmp(ext, L".br") == 0 || std::wcscmp(ext, L".lzma") == 0 ||
-           std::wcscmp(ext, L".cab") == 0 || std::wcscmp(ext, L".iso") == 0;
-}
+// Shared supported association list (src\assoc_support.h).
+const auto& kAssocExts = lc::assoc::kInstallAssocExts;
+constexpr size_t kAssocCount = lc::assoc::kInstallAssocCount;
 
 struct InstallChoices {
     std::vector<bool> assocs = std::vector<bool>(kAssocCount, false);
@@ -150,7 +117,7 @@ InstallChoices default_choices()
 {
     InstallChoices c;
     for (size_t i = 0; i < kAssocCount; ++i)
-        c.assocs[i] = kAssocExts[i].default_on;
+        c.assocs[i] = true;
     return c;
 }
 

@@ -20,6 +20,7 @@
 
 #include "../app_identity.h"
 #include "../app_version.h"
+#include "../assoc_support.h"
 #include "../core/ui_scale.h"
 #include "options_window.h"
 
@@ -75,6 +76,24 @@ constexpr int kRightColW = 328;
 constexpr int kColumnMinW[6] = {110, 60, 60, 64, 80, 56};
 constexpr int kColumnMaxW = 900;
 constexpr int kColumnGap = 8;
+// Single source of truth for column labels and horizontal alignment, indexed
+// by column id [0 Name, 1 Size, 2 Packed, 3 Type, 4 Modified, 5 CRC32].
+// Header and cell paint both read this table so they can never drift.
+enum class ColAlign { Left, Right };
+struct ColumnSpec {
+    const wchar_t* label;
+    ColAlign align;
+};
+constexpr ColumnSpec kColumnSpecs[6] = {
+    {L"Name", ColAlign::Left},   {L"Size", ColAlign::Right},
+    {L"Packed", ColAlign::Right}, {L"Type", ColAlign::Left},
+    {L"Modified", ColAlign::Left}, {L"CRC32", ColAlign::Right},
+};
+constexpr UINT column_align_flag(int col)
+{
+    return col >= 0 && col < 6 && kColumnSpecs[col].align == ColAlign::Right ? DT_RIGHT
+                                                                            : DT_LEFT;
+}
 constexpr int kScrollbarGutter = 12;  // reserved right gutter for vertical scrollbar
 constexpr int kHScrollbarH = 10;      // reserved strip under rows for horizontal scrollbar
 
@@ -168,16 +187,7 @@ std::wstring lower_ext(const std::wstring& path)
 
 bool looks_like_archive(const std::wstring& path)
 {
-    static const wchar_t* const kExts[] = {
-        L".lcp", L".zip", L".zipx", L".7z", L".rar", L".tar", L".gz", L".tgz",
-        L".bz2", L".xz", L".zst", L".lz4", L".cab", L".iso", L".lzh", L".001",
-    };
-    const std::wstring ext = lower_ext(path);
-    for (const wchar_t* candidate : kExts) {
-        if (ext == candidate)
-            return true;
-    }
-    return false;
+    return lc::assoc::is_supported_ext(lower_ext(path).c_str());
 }
 
 std::wstring base_name(const std::wstring& path)
@@ -2828,14 +2838,12 @@ void MainWindow::auto_fit_column(int col)
 {
     if (col < 0 || col >= kColCount)
         return;
-    static const wchar_t* const kLabels[kColCount] = {L"Name", L"Size", L"Packed",
-                                                      L"Type", L"Modified", L"CRC32"};
     const UiFont& font = col == 0 ? font_label_ : font_small_;
     const int dpi = dpi_ > 0 ? dpi_ : 96;
     auto to_logical = [&](int px) { return (px * 96 + dpi - 1) / dpi; };
-    int best = to_logical(text_measure(font_eyebrow_, kLabels[col]).cx);
+    int best = to_logical(text_measure(font_eyebrow_, kColumnSpecs[col].label).cx);
     if (!browse_mode() && (col == 0 || col == 1 || col == 3 || col == 4)) {
-        const std::wstring sorted_header = std::wstring(kLabels[col]) + L" \u25B2";
+        const std::wstring sorted_header = std::wstring(kColumnSpecs[col].label) + L" \u25B2";
         best = std::max(best, to_logical(text_measure(font_eyebrow_, sorted_header).cx));
     }
     auto consider_col = [&](const std::wstring& s) {
@@ -5886,22 +5894,16 @@ void MainWindow::paint(HDC target)
 
         const int hdr_top = MulDiv(lay.col_header.top, 96, dpi);
         const int hdr_bot = MulDiv(lay.col_header.bottom, 96, dpi);
-        auto col_text = [&](int l, int r, const std::wstring& label, bool right_align) {
+        auto col_text = [&](int l, int r, const std::wstring& label, UINT align) {
             const int cl = std::max(l, lay.cols_view_l);
             const int cr = std::min(r, lay.cols_view_r);
             if (cr <= cl)
                 return;
             const RECT tr = logical_rect(dpi, cl, hdr_top, cr, hdr_bot);
             canvas_.text(font_eyebrow_, fit_px(label, rect_w(tr), font_eyebrow_), tr,
-                         (right_align ? DT_RIGHT : DT_LEFT) | DT_VCENTER, th.text2);
+                         align | DT_VCENTER, th.text2);
         };
         {
-            static const wchar_t* const kColLabels[6] = {L"Name", L"Size", L"Packed",
-                                                         L"Type", L"Modified", L"CRC32"};
-            // Header labels are flush-left at column.left + the shared gap after
-            // the divider (like Explorer); only Packed/CRC32 headers stay
-            // right-aligned. Size DATA cells remain right-aligned.
-            static const bool kColRight[6] = {false, false, true, false, false, true};
             // Sort indicator travels with its column id (folder view only).
             auto sort_key_for = [](int c) {
                 switch (c) {
@@ -5916,11 +5918,11 @@ void MainWindow::paint(HDC target)
                 const int c = col_order_[i];
                 if (!lay.col_vis[c])
                     continue;
-                std::wstring label = kColLabels[c];
+                std::wstring label = kColumnSpecs[c].label;
                 if (!browse_mode() && (c == 0 || c == 1 || c == 3 || c == 4) &&
                     sort_key_for(c) == sort_key_)
                     label += sort_ascending_ ? L" \u25B2" : L" \u25BC";
-                col_text(lay.col_l[c], lay.col_r[c], label, kColRight[c]);
+                col_text(lay.col_l[c], lay.col_r[c], label, column_align_flag(c));
             }
         }
         // Column separators: subtle thin 1-logical-px lines at every boundary
@@ -6126,27 +6128,27 @@ void MainWindow::paint(HDC target)
                     cr.bottom += S(1, dpi);
                     canvas_.text(font, fit_px(value, rect_w(cr), font), cr, align, ink);
                 };
+                auto col_align = [&](int c, const std::wstring& value, const UiFont& font,
+                                     COLORREF ink) {
+                    col_text_at(c, value, font, column_align_flag(c) | DT_VCENTER, ink);
+                };
                 if (browse_mode()) {
-                    col_text_at(0, row_name, font_label_, DT_LEFT | DT_VCENTER, primary_ink);
-                    col_text_at(1, format_number(row_size), font_small_,
-                                DT_RIGHT | DT_VCENTER, secondary_ink);
-                    col_text_at(2, row_packed, font_small_, DT_RIGHT | DT_VCENTER,
-                                secondary_ink);
-                    col_text_at(3, row_type, font_small_, DT_LEFT | DT_VCENTER, secondary_ink);
-                    col_text_at(4, row_modified, font_small_, DT_LEFT | DT_VCENTER,
-                                secondary_ink);
-                    col_text_at(5, row_crc, font_small_, DT_RIGHT | DT_VCENTER, secondary_ink);
+                    col_align(0, row_name, font_label_, primary_ink);
+                    col_align(1, format_number(row_size), font_small_, secondary_ink);
+                    col_align(2, row_packed, font_small_, secondary_ink);
+                    col_align(3, row_type, font_small_, secondary_ink);
+                    col_align(4, row_modified, font_small_, secondary_ink);
+                    col_align(5, row_crc, font_small_, secondary_ink);
                 } else {
                     if (row_is_up && !row_hicon)
                         canvas_.text(font_button_, L"..", icon_rect, DT_CENTER | DT_VCENTER,
                                      primary_ink);
-                    col_text_at(0, row_name, font_label_, DT_LEFT | DT_VCENTER, primary_ink);
+                    col_align(0, row_name, font_label_, primary_ink);
                     const std::wstring size_text =
                         (row_is_dir || row_is_up) ? std::wstring(L"—") : format_size(row_size);
-                    col_text_at(1, size_text, font_small_, DT_RIGHT | DT_VCENTER, secondary_ink);
-                    col_text_at(3, row_type, font_small_, DT_LEFT | DT_VCENTER, secondary_ink);
-                    col_text_at(4, row_modified, font_small_, DT_LEFT | DT_VCENTER,
-                                secondary_ink);
+                    col_align(1, size_text, font_small_, secondary_ink);
+                    col_align(3, row_type, font_small_, secondary_ink);
+                    col_align(4, row_modified, font_small_, secondary_ink);
                 }
 
                 if (!browse_mode() && row_staged) {

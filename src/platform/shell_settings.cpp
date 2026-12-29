@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../app_identity.h"
+#include "../assoc_support.h"
 #include "assoc_hash.h"
 #include "shell_settings.h"
 
@@ -26,39 +27,14 @@ constexpr wchar_t kAppName[] = L"LightCompressor";
 constexpr wchar_t kPackageName[] = L"LightCompressor.ShellExtension";
 constexpr wchar_t kShellSettingsSubkey[] = L"Software\\LightCompressor\\Shell";
 
-// Mirrors setup kAssocExts order (src/setup/setup.cpp).
-struct AssocExt {
-    const wchar_t* label; // e.g. L"ZIP"
-    const wchar_t* ext;   // with dot, e.g. L".zip"
-};
-constexpr AssocExt kAssocExts[] = {
-    {L"LCP", L".lcp"},         {L"ZIP", L".zip"},         {L"ZIPX", L".zipx"},
-    {L"7Z", L".7z"},           {L"RAR", L".rar"},         {L"TAR", L".tar"},
-    {L"TAR.GZ", L".tar.gz"},   {L"TGZ", L".tgz"},         {L"TAR.BZ2", L".tar.bz2"},
-    {L"TAR.XZ", L".tar.xz"},   {L"TAR.ZST", L".tar.zst"}, {L"TAR.LZ4", L".tar.lz4"},
-    {L"TAR.BR", L".tar.br"},   {L"GZ", L".gz"},           {L"BZ2", L".bz2"},
-    {L"XZ", L".xz"},           {L"ZST", L".zst"},         {L"LZ4", L".lz4"},
-    {L"BR", L".br"},           {L"LZMA", L".lzma"},       {L"CAB", L".cab"},
-    {L"ISO", L".iso"},
-};
-constexpr size_t kAssocCount = std::size(kAssocExts);
+// Shared supported association list (src\assoc_support.h).
+using lc::assoc::kInstallAssocExts;
+constexpr size_t kAssocCount = lc::assoc::kInstallAssocCount;
+const auto& kAssocExts = kInstallAssocExts;
 
-// Only formats the core actually opens are listed at all, so every
-// association is safe to claim as the effective default.
 bool opens_in_lightcompressor(const wchar_t* ext)
 {
-    // Table extensions are stored lowercase.
-    return std::wcscmp(ext, L".lcp") == 0 || std::wcscmp(ext, L".zip") == 0 ||
-           std::wcscmp(ext, L".zipx") == 0 || std::wcscmp(ext, L".7z") == 0 ||
-           std::wcscmp(ext, L".rar") == 0 || std::wcscmp(ext, L".tar") == 0 ||
-           std::wcscmp(ext, L".tar.gz") == 0 || std::wcscmp(ext, L".tgz") == 0 ||
-           std::wcscmp(ext, L".tar.bz2") == 0 || std::wcscmp(ext, L".tar.xz") == 0 ||
-           std::wcscmp(ext, L".tar.zst") == 0 || std::wcscmp(ext, L".tar.lz4") == 0 ||
-           std::wcscmp(ext, L".tar.br") == 0 || std::wcscmp(ext, L".gz") == 0 ||
-           std::wcscmp(ext, L".bz2") == 0 || std::wcscmp(ext, L".xz") == 0 ||
-           std::wcscmp(ext, L".zst") == 0 || std::wcscmp(ext, L".lz4") == 0 ||
-           std::wcscmp(ext, L".br") == 0 || std::wcscmp(ext, L".lzma") == 0 ||
-           std::wcscmp(ext, L".cab") == 0 || std::wcscmp(ext, L".iso") == 0;
+    return lc::assoc::is_supported_ext(ext);
 }
 
 std::wstring join_ws(const std::wstring& a, const std::wstring& b)

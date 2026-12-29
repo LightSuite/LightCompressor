@@ -38,6 +38,8 @@
 #include <string>
 #include <vector>
 
+#include "assoc_support.h"
+
 namespace {
 
 // The MinGW-w64 header declares IInitializeCommand with a (name, property
@@ -76,15 +78,6 @@ enum class Action {
     Separator,
 };
 
-// Extensions the core can actually read/extract (all formats in
-// docs/formats-support.md): the cascade shows the extract verbs for
-// all of them, exactly like WinRAR does for its archive types.
-const wchar_t* archive_extensions[] = {
-    L".lcp", L".zip", L".zipx", L".7z", L".rar", L".tar", L".gz", L".tgz",
-    L".bz2", L".xz", L".zst", L".lz4", L".br", L".lzma", L".cab", L".iso",
-    L".001",
-};
-
 std::wstring lower_copy(std::wstring s)
 {
     for (wchar_t& c : s) {
@@ -110,11 +103,7 @@ bool is_archive_path(const std::wstring& path)
         return false;
     if ((GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY) != 0)
         return false;
-    for (const wchar_t* e : archive_extensions) {
-        if (ext == e)
-            return true;
-    }
-    return false;
+    return lc::assoc::is_supported_ext(ext.c_str());
 }
 
 std::wstring base_name_of(const std::wstring& path)
