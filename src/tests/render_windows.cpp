@@ -1709,7 +1709,7 @@ void ux_flow_columns(UxRun& ux, const Theme& theme)
         seed_browse_view(wa, false);
         wa.reset_columns_default();
         const MainWindow::Layout lay = wa.layout();
-        const bool expected_right[6] = {false, true, true, false, false, true};
+        const bool expected_right[6] = {false, false, false, false, false, false};
         bool spec_ok = true;
         for (int c = 0; c < 6; ++c) {
             spec_ok = spec_ok && kColumnSpecs[c].label != nullptr &&
@@ -1770,7 +1770,33 @@ void ux_flow_columns(UxRun& ux, const Theme& theme)
         }
         ux.step_main(wa, "s08b_column_alignment_shared",
                      spec_ok && pixels_ok,
-                     "header/cell alignment from shared spec: Name/Type/Modified left, Size/Packed/CRC32 right");
+                     "header/cell alignment from shared spec: all columns left-aligned");
+    }
+
+    // s08d: column chooser/header menu check slot leaves a clear gap before
+    // the label; layout width and paint read the same menu constants.
+    {
+        MainWindow wm;
+        ux_init_main(wm, theme, ux.dpi);
+        std::vector<MenuEntry> items;
+        for (int c = 0; c < 6; ++c)
+            append_menu_item(items, 2200 + c, kColumnSpecs[c].label, L"", true, c != 1);
+        append_menu_separator(items);
+        append_menu_item(items, 2297, L"Size Column to Fit", L"", true, false);
+        append_menu_item(items, 2298, L"Size All Columns to Fit", L"", true, false);
+        append_menu_item(items, 2299, L"Default (fit all columns)", L"", true, false);
+        int width = 0, height = 0;
+        std::vector<RECT> rects;
+        menu_layout(items, ux.dpi, wm.font_label_, wm.font_control_, 240, width, height, rects);
+        const int gap = kMenuLabelX - (kMenuGlyphX + kMenuGlyphW);
+        const int widest = scaled(kMenuLabelX, ux.dpi) +
+                           text_measure(wm.font_label_, L"Default (fit all columns)").cx +
+                           scaled(kMenuRightPad, ux.dpi);
+        const bool ok = gap >= 8 && kMenuGlyphW == 16 &&
+                        width >= widest && rects.size() == items.size() &&
+                        height > 0;
+        ux.step_main(wm, "s08d_header_menu_check_spacing", ok,
+                     "header menu check mark -> label gap 8 logical px; layout reserves check slot + gap");
     }
 
     // s08c: archive/open fallback recognizes exactly the supported list

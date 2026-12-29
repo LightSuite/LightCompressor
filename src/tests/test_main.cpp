@@ -30,9 +30,9 @@ int main()
 {
     CHECK(LIGHTCOMPRESSOR_VERSION_MAJOR == 0);
     CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 2);
-    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 1);
-    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.1") == 0);
-    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.1") == 0);
+    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 2);
+    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.2") == 0);
+    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.2") == 0);
 
     // DEV identity (src/app_identity.h): off by default, DEV variants on,
     // prod variants again when switched back off.

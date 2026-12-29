@@ -79,21 +79,28 @@ constexpr int kColumnGap = 8;
 // Single source of truth for column labels and horizontal alignment, indexed
 // by column id [0 Name, 1 Size, 2 Packed, 3 Type, 4 Modified, 5 CRC32].
 // Header and cell paint both read this table so they can never drift.
+// All columns are left-aligned (headers and cells) per explicit UI request.
 enum class ColAlign { Left, Right };
 struct ColumnSpec {
     const wchar_t* label;
     ColAlign align;
 };
 constexpr ColumnSpec kColumnSpecs[6] = {
-    {L"Name", ColAlign::Left},   {L"Size", ColAlign::Right},
-    {L"Packed", ColAlign::Right}, {L"Type", ColAlign::Left},
-    {L"Modified", ColAlign::Left}, {L"CRC32", ColAlign::Right},
+    {L"Name", ColAlign::Left},     {L"Size", ColAlign::Left},
+    {L"Packed", ColAlign::Left},   {L"Type", ColAlign::Left},
+    {L"Modified", ColAlign::Left}, {L"CRC32", ColAlign::Left},
 };
 constexpr UINT column_align_flag(int col)
 {
     return col >= 0 && col < 6 && kColumnSpecs[col].align == ColAlign::Right ? DT_RIGHT
                                                                             : DT_LEFT;
 }
+// Shared popup menu metrics: 16px check slot followed by an 8px gap before
+// the label (menu_layout width and menu paint both read these).
+constexpr int kMenuGlyphX = 8;
+constexpr int kMenuGlyphW = 16;
+constexpr int kMenuLabelX = 32;
+constexpr int kMenuRightPad = 16;
 constexpr int kScrollbarGutter = 12;  // reserved right gutter for vertical scrollbar
 constexpr int kHScrollbarH = 10;      // reserved strip under rows for horizontal scrollbar
 
@@ -5219,7 +5226,7 @@ void menu_layout(const std::vector<MenuEntry>& items, int dpi, const UiFont& lab
     for (const MenuEntry& e : items) {
         if (e.separator)
             continue;
-        int w = sc(24) + text_measure(label_font, e.label).cx + sc(16);
+        int w = sc(kMenuLabelX) + text_measure(label_font, e.label).cx + sc(kMenuRightPad);
         if (!e.accel.empty())
             w += sc(20) + text_measure(accel_font, e.accel).cx;
         if (e.has_submenu())
@@ -5280,7 +5287,8 @@ void menu_paint_window(HWND hwnd, MenuPopupState& st)
         }
         const COLORREF ink = e.enabled ? th.menu_text : th.menu_disabled;
         if (e.checked) {
-            RECT check_rect{sc(8), row.top, sc(24), row.bottom};
+            RECT check_rect{sc(kMenuGlyphX), row.top, sc(kMenuGlyphX + kMenuGlyphW),
+                            row.bottom};
             canvas.text(icon_font, L"\uE73E", check_rect, DT_CENTER | DT_VCENTER,
                         th.menu_check);
         }
@@ -5289,7 +5297,7 @@ void menu_paint_window(HWND hwnd, MenuPopupState& st)
             right_reserve = sc(16) + text_measure(accel_font, e.accel).cx + sc(16);
         else if (e.has_submenu())
             right_reserve = sc(34);
-        RECT label_rect{sc(24), row.top, st.width - right_reserve, row.bottom};
+        RECT label_rect{sc(kMenuLabelX), row.top, st.width - right_reserve, row.bottom};
         canvas.text(label_font, e.label, label_rect, DT_LEFT | DT_VCENTER, ink);
         if (!e.accel.empty()) {
             RECT accel_rect{row.left, row.top, st.width - sc(16), row.bottom};
