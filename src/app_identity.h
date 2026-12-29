@@ -64,12 +64,6 @@ inline const wchar_t* lc_options_window_class_name()
                          : L"LightCompressor.OptionsWindow";
 }
 
-inline const wchar_t* lc_shell_job_class_name()
-{
-    return lc_dev_mode() ? L"LightCompressor-DEV.ShellJob"
-                         : L"LightCompressor.ShellJob";
-}
-
 inline const wchar_t* lc_add_archive_class_name()
 {
     return lc_dev_mode() ? L"LightCompressor-DEV.AddArchive"

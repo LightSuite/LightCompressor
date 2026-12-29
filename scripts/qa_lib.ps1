@@ -110,7 +110,11 @@ function Find-MainWindow {
 }
 
 function Find-ShellJobWindow {
-    return Find-WindowByClass "LightCompressor.ShellJob" $null
+    # Shell-launched jobs show the native Windows IProgressDialog (#32770)
+    # titled "Creating archive <name>" or "Extracting <name>".
+    $h = Find-WindowByClass "#32770" "Creating archive"
+    if ($h -eq [IntPtr]::Zero) { $h = Find-WindowByClass "#32770" "Extracting" }
+    return $h
 }
 
 function Find-OwnedPopup([IntPtr]$owner) {

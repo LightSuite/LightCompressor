@@ -49,7 +49,8 @@ $cxxflags = @('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_
     '-Isrc\formats','-Ithird_party\zstd\lib','-Ithird_party\lzma-sdk\C','-Ithird_party\zlib',
     '-Ithird_party\xxhash','-Wl,--no-insert-timestamp')
 $appLibs = @('-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-ladvapi32','-lbcrypt',
-    '-lpowrprof','-lole32','-loleaut32','-luuid','-lcomdlg32','-lcomctl32')
+    '-lpowrprof','-lole32','-loleaut32','-luuid','-lcomdlg32','-lcomctl32','-ldwmapi',
+    '-lwindowscodecs')
 $linkStatic = @('-std=c++17','-O2','-municode','-mwindows','-static')
 
 $vendor = @()
@@ -57,13 +58,13 @@ foreach ($pat in 'zs_*.o','lz_*.o','zl_*.o','bz_*.o','l4_*.o','br_*.o','dl_*.o',
     $vendor += @(Get-ChildItem (Join-Path $Build 'obj') -Filter $pat -File | ForEach-Object { $_.FullName })
 }
 function App-Obj([string]$name) { return Join-Path $Build ("obj\app\" + $name) }
-$coreObjs = @((App-Obj 'src_core_container.o'), (App-Obj 'src_core_cli.o'))
+$coreObjs = @((App-Obj 'src_core_container.o'), (App-Obj 'src_core_cli.o'), (App-Obj 'src_core_ui_scale.o'))
 $formatsObjs = @((App-Obj 'src_formats_formats.o'), (App-Obj 'src_formats_rar_reader.o'))
 $allObjStamp = @($vendor) + @(Get-ChildItem (Join-Path $Build 'obj\app') -Filter *.o -File | ForEach-Object { $_.FullName })
 
 # ---- 2. Resources ----
 $res = Join-Path $Build 'LightCompressor.res'
-Res-IfNeeded $res @('resources\LightCompressor.rc', 'resources\lightcompressor.ico', 'src\app_version.h', 'src\app.manifest') 'LightCompressor.rc' (Join-Path $Root 'resources')
+Res-IfNeeded $res @('resources\LightCompressor.rc', 'resources\lightcompressor.ico', 'src\app_version.h', 'resources\app.manifest') 'LightCompressor.rc' (Join-Path $Root 'resources')
 $cliRes = Join-Path $Build 'cli.res'
 Res-IfNeeded $cliRes @('resources\cli.rc', 'src\app_version.h', 'resources\cli.manifest') 'cli.rc' (Join-Path $Root 'resources')
 
@@ -78,7 +79,8 @@ if (Newer-Any $appExe ($appObjs + @($res))) {
     Run-Gpp (@('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00',
         '-DWINVER=0x0A00','-DZSTD_LEGACY_SUPPORT=0','-Isrc','-Isrc\core','-Isrc\platform','-Isrc\ui',
         '-Isrc\formats','-Ithird_party\zstd\lib','-Ithird_party\lzma-sdk\C','-Ithird_party\zlib',
-        '-Ithird_party\xxhash','-Wl,--no-insert-timestamp') + @('-municode','-mwindows','-static','-o',$appExe) + $appObjs + @($res) + $appLibs)
+        '-Ithird_party\xxhash','-Wl,--no-insert-timestamp') + @('-municode','-mwindows','-static',
+        '-specs=src\setup\no-default-manifest.specs','-o',$appExe) + $appObjs + @($res) + $appLibs)
 } else { Write-Host 'app up to date' }
 
 try { Copy-Item -LiteralPath $appExe -Destination (Join-Path $Build 'LightCompressor-DEV.exe') -Force -ErrorAction Stop }
@@ -117,7 +119,8 @@ if (-not $skipTests) {
 
     # Render harness: unity-includes the UI TUs, so it has its own object.
     $renderObj = App-Obj 'src_tests_render_windows.o'
-    if (Newer-Any $renderObj @('src\tests\render_windows.cpp', 'src\ui\main_window.cpp', 'src\ui\options_window.cpp')) {
+    if (Newer-Any $renderObj @('src\tests\render_windows.cpp', 'src\ui\main_window.cpp', 'src\ui\options_window.cpp',
+                              'src\ui\main_window.h', 'src\ui\progress_dialog.h', 'src\ui\options_window.h')) {
         Write-Host '  CXX src\tests\render_windows.cpp'
         & g++ @('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00',
             '-DWINVER=0x0A00','-DZSTD_LEGACY_SUPPORT=0','-Isrc','-Isrc\core','-Isrc\platform','-Isrc\ui',

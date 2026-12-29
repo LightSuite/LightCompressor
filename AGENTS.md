@@ -3,6 +3,35 @@
 Extends global (`~/.config/opencode/AGENTS.md`) and workspace (`windows_tools/AGENTS.md`).
 Read `docs/agents/memory.md` first and update it at task close.
 
+## UI look (mandatory)
+
+**UI look**: read `windows_tools/UI-STANDARD.md` before any UI edit; it overrides older style wording.
+Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in code, delete the line if already fixed, fix only when that view is in scope):
+- Options: interface and shell-integration on/off items use toggles; file associations stay checkboxes.
+- `progress_dialog.h` is custom: a modal job uses `IProgressDialog`.
+- File list follows the Shell profile.
+
+## UI layout & columns contract (mandatory)
+
+This repo has a file-list with columns, so the workspace `windows_tools/AGENTS.md`
+("UI layout & columns contract") applies to every layout/column change here:
+- Single pure layout source computes header/cell/divider/scrollbar rects; paint/hit/menu/tests only
+  read them (metrics from `metrics.h`, DPI-scaled; no loose offsets).
+- One ordered persisted list `{id, width_logical, visible}` used by id (never index); order, widths
+  and visibility survive refresh/view/DPI/window or splitter resize and restart (validated load).
+- **No auto-fill**: last column keeps its own width, leftover space to the right is allowed,
+  horizontal scroll if columns overflow (header+rows scroll together). Dragging a divider changes
+  only the left column (min clamp); window/splitter resize never changes stored widths.
+  `Size Column to Fit` = widest header/cell text + margins; `Size All Columns to Fit` fits all
+  visible columns including the last; `Default (fit all columns)` resets order/visibility + fit all.
+- Native-first: `IFileOperation`, `IProgressDialog`, `IFileOpenDialog`/`IFileSaveDialog`,
+  `TaskDialogIndirect`, `IContextMenu` (real shell verbs/actions; classic 24px rows, ~36px text
+  start, subtle 1px dividers, no "Show more options" wrapper), `IShellItemImageFactory`, Segoe
+  Fluent Icons (+ MDL2 fallback), system font.
+- Before saying done: run/extend harness tests for move/resize/autofit columns at 100/150/200% DPI
+  (header/cell same x/width, persistence, fit-all includes last, stable after relayout/restart) and
+  show the actual test output; report any failure or test not run.
+
 ## Purpose and architecture
 
 - Portable Win32 C++17 compressor with GUI, CLI, shell extension, and installer; MinGW-w64

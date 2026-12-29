@@ -5,6 +5,7 @@
 #include "../app_identity.h"
 #include "../app_version.h"
 #include "assoc_hash.h"
+#include "ui_scale.h"
 
 // Pure placeholder tests for the app shell: no window, no user state.
 static int checks = 0;
@@ -22,10 +23,10 @@ static int failures = 0;
 int main()
 {
     CHECK(LIGHTCOMPRESSOR_VERSION_MAJOR == 0);
-    CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 1);
-    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 1);
-    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.1.1") == 0);
-    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.1.1") == 0);
+    CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 2);
+    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 0);
+    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.0") == 0);
+    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.0") == 0);
 
     // DEV identity (src/app_identity.h): off by default, DEV variants on,
     // prod variants again when switched back off.
@@ -35,7 +36,6 @@ int main()
     CHECK(std::wstring(lc_app_user_model_id()) == L"LightSuite.LightCompressor");
     CHECK(std::wstring(lc_main_window_class_name()) == L"LightCompressor.MainWindow");
     CHECK(std::wstring(lc_options_window_class_name()) == L"LightCompressor.OptionsWindow");
-    CHECK(std::wstring(lc_shell_job_class_name()) == L"LightCompressor.ShellJob");
     CHECK(std::wstring(lc_title_suffix()).empty());
     lc_set_dev_mode(true);
     CHECK(lc_dev_mode());
@@ -47,7 +47,6 @@ int main()
           L"LightCompressor-DEV.MainWindow");
     CHECK(std::wstring(lc_options_window_class_name()) ==
           L"LightCompressor-DEV.OptionsWindow");
-    CHECK(std::wstring(lc_shell_job_class_name()) == L"LightCompressor-DEV.ShellJob");
     CHECK(std::wstring(lc_title_suffix()) == L" (DEV)");
     lc_set_dev_mode(false);
     CHECK(!lc_dev_mode());
@@ -220,6 +219,17 @@ int main()
     CHECK(compute_legacy_hash(legacy) == std::string("U6Es7iiWOJU="));
     CHECK(compute_legacy_hash(L"").empty());
     CHECK(compute_legacy_hash(L"ab").empty());
+
+    // Resolution-adaptive UI DPI (1024x640 logical main window).
+    CHECK(resolve_ui_dpi(96, 1920, 1040, 1024, 640) == 96);
+    CHECK(resolve_ui_dpi(96, 3840, 2120, 1024, 640) == 196);
+    CHECK(resolve_ui_dpi(144, 3840, 2120, 1024, 640) == 196);
+    CHECK(resolve_ui_dpi(96, 1366, 728, 1024, 640) == 96);
+    CHECK(resolve_ui_dpi(144, 1920, 1040, 1024, 640) == 139);
+    CHECK(resolve_ui_dpi(96, 2560, 1400, 1024, 640) == 129);
+    CHECK(resolve_ui_dpi(144, 2560, 1400, 1024, 640) == 144);
+    CHECK(resolve_ui_dpi(0, 1920, 1040, 1024, 640) == 96);
+    CHECK(resolve_ui_dpi(-1, 0, 0, 1024, 640) == 96);
 
     if (failures != 0) {
         std::fprintf(stderr, "TEST_FAILED %d of %d checks\n", failures, checks);

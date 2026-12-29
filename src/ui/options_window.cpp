@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Options dialog: custom-painted child window in the family prompt
-// composition (centered title, full-width content sections, bottom
-// button group). Reads/writes shell integration state exclusively
-// through lc::shellcfg (src/platform/shell_settings.h); Apply failures
+// Options dialog: Win11 Explorer-family composition (Mica title strip with close caption
+// button, chrome body, three elevated cards with 12 px radius / 16 px padding / 12 px gaps,
+// accent checkboxes, bottom status line + Cancel/Apply). Reads/writes shell integration
+// state exclusively through lc::shellcfg (src/platform/shell_settings.h); Apply failures
 // surface in the status line and never crash the dialog.
 #include "options_window.h"
 
@@ -14,12 +14,24 @@
 #include <windowsx.h>
 
 #include "../app_identity.h"
+#include "../core/ui_scale.h"
 #include "gfx.h"
 #include "shell_settings.h"
 #include "text.h"
 #include "theme.h"
 
 namespace {
+
+constexpr int kOptTitleStripH = 40;
+constexpr int kOptCaptionW = 46;
+constexpr int kOptCaptionH = 32;
+constexpr int kOptCaptionTop = 0;  // Win11 close button flush to window top/right edges
+constexpr int kWindowMargin = 16;
+constexpr int kOptCardPad = 16;
+constexpr int kOptCardRadius = 12;
+constexpr int kCardGap = 12;
+constexpr int kRowH = 32;
+constexpr int kButtonH = 36;
 
 int S(int logical, int dpi)
 {
@@ -61,16 +73,21 @@ private:
     void apply_changes();
 
     struct Layout {
-        RECT title{};
+        RECT title_strip{};
+        RECT title_icon{};
+        RECT title{};  // kept as the title-strip text rect
+        RECT caption_close{};
+        RECT card_assoc{};
         RECT assoc_header{};
         std::vector<RECT> assoc_rows;  // one per extension, grid rows
         int assoc_cols = 3;
+        RECT card_iface{};
         RECT iface_header{};
         RECT row_desktop{};
         RECT row_start_menu{};
+        RECT card_shell{};
         RECT shell_header{};
         RECT row_integrate{};
-        RECT row_cascade{};
         RECT row_icons{};
         RECT shell_note{};
         RECT assoc_empty{};
@@ -112,77 +129,101 @@ int OptionsWindow::logical_height() const
     const int ext_count = static_cast<int>(state_.extensions.size());
     const int cols = 3;
     const int rows = ext_count > 0 ? (ext_count + cols - 1) / cols : 1;
-    // header 16..72, assoc header + grid, interface, shell, status, buttons.
-    int y = 88;                       // below title/subtitle
-    y += 20 + 8;                      // assoc header + gap
-    y += rows * 32;                   // checkbox rows
-    y += 16;                          // section gap
-    y += 20 + 8;                      // interface header + gap
-    y += 2 * 32;                      // desktop + start menu rows
-    y += 16;
-    y += 20 + 8;                      // shell header + gap
-    y += 3 * 32;                      // integrate + cascade + icons rows
-    y += 20;                          // availability note line
+    int y = kOptTitleStripH + 12;  // 52
+    y += 14 + 20 + 8;           // card top pad + header + gap
+    y += rows * kRowH + kOptCardPad;  // grid + bottom pad
+    y += kCardGap;
+    y += 14 + 20 + 8;  // card top pad + header + gap
+    y += 2 * kRowH + 12;
+    y += kCardGap;
+    y += 14 + 20 + 8;
+    y += 2 * kRowH + 20 + 12;  // 2 rows + note line + bottom pad
+    y += kCardGap;
+    y += 20;  // status line
     y += 12;
-    y += 20;                          // status line
+    y += kButtonH;
     y += 16;
-    y += 40;                          // button row
-    y += 16;                          // bottom margin
     return y;
 }
 
 OptionsWindow::Layout OptionsWindow::layout() const
 {
     Layout lay{};
-    lay.title = logical_rect(dpi_, 16, 16, kLogicalWidth - 16, 44);
-    int y = 88;
-    lay.assoc_header = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 20);
-    y += 28;
+    lay.title_strip = logical_rect(dpi_, 0, 0, kLogicalWidth, kOptTitleStripH);
+    lay.title_icon = logical_rect(dpi_, 12, 10, 32, 30);
+    lay.title = logical_rect(dpi_, 40, 8, kLogicalWidth - 70, 32);
+    lay.caption_close = logical_rect(dpi_, kLogicalWidth - kOptCaptionW, kOptCaptionTop,
+                                     kLogicalWidth, kOptCaptionTop + kOptCaptionH);
+
+    const int card_l = kWindowMargin;
+    const int card_r = kLogicalWidth - kWindowMargin;
+    const int inner_l = card_l + kOptCardPad;
+    const int inner_r = card_r - kOptCardPad;
+
+    int y = kOptTitleStripH + 12;
+    // Associate card.
+    const int assoc_top = y;
+    lay.assoc_header = logical_rect(dpi_, inner_l, assoc_top + 14, inner_r, assoc_top + 34);
+    y = assoc_top + 14 + 20 + 8;
     const int cols = 3;
     lay.assoc_cols = cols;
-    const int col_w = (kLogicalWidth - 64 - (cols - 1) * 8) / cols;
+    const int col_gap = 8;
+    const int col_w = (inner_r - inner_l - (cols - 1) * col_gap) / cols;
     const int rows = state_.extensions.empty()
                          ? 1
                          : (static_cast<int>(state_.extensions.size()) + cols - 1) / cols;
     if (state_.extensions.empty())
-        lay.assoc_empty = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 32);
+        lay.assoc_empty = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
             const int idx = r * cols + c;
             if (idx >= static_cast<int>(state_.extensions.size()))
                 break;
-            // Keep the vector indexed by extension position; layout order
-            // is row-major so index == slot.
-            (void)idx;
-            lay.assoc_rows.push_back(logical_rect(
-                dpi_, 32 + c * (col_w + 8), y + r * 32, 32 + c * (col_w + 8) + col_w,
-                y + r * 32 + 32));
+            const int x = inner_l + c * (col_w + col_gap);
+            lay.assoc_rows.push_back(
+                logical_rect(dpi_, x, y + r * kRowH, x + col_w, y + r * kRowH + kRowH));
         }
     }
-    y += rows * 32 + 16;
-    lay.iface_header = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 20);
-    y += 28;
-    lay.row_desktop = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 32);
-    y += 32;
-    lay.row_start_menu = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 32);
-    y += 32 + 16;
-    lay.shell_header = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 20);
-    y += 28;
-    lay.row_integrate = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 32);
-    y += 32;
-    // Cascade-only menu: no cascade toggle row.
-    lay.row_icons = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 32);
-    y += 32;
-    lay.shell_note = logical_rect(dpi_, 56, y, kLogicalWidth - 32, y + 20);
+    y += rows * kRowH;
+    lay.card_assoc = logical_rect(dpi_, card_l, assoc_top, card_r, y + kOptCardPad);
+    y += kOptCardPad + kCardGap;
+
+    // Interface card.
+    const int iface_top = y;
+    lay.iface_header = logical_rect(dpi_, inner_l, iface_top + 14, inner_r, iface_top + 34);
+    y = iface_top + 14 + 20 + 8;
+    lay.row_desktop = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    y += kRowH;
+    lay.row_start_menu = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    y += kRowH;
+    lay.card_iface = logical_rect(dpi_, card_l, iface_top, card_r, y + 12);
+    y += 12 + kCardGap;
+
+    // Shell integration card.
+    const int shell_top = y;
+    lay.shell_header = logical_rect(dpi_, inner_l, shell_top + 14, inner_r, shell_top + 34);
+    y = shell_top + 14 + 20 + 8;
+    lay.row_integrate = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    y += kRowH;
+    lay.row_icons = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    y += kRowH;
+    lay.shell_note = logical_rect(dpi_, inner_l + 26, y + 2, inner_r, y + 22);
+    y += 20;
+    lay.card_shell = logical_rect(dpi_, card_l, shell_top, card_r, y + 12);
+    y += 12 + kCardGap;
+
+    // Status line + button row.
+    lay.status = logical_rect(dpi_, inner_l, y, inner_r, y + 20);
     y += 20 + 12;
-    lay.status = logical_rect(dpi_, 32, y, kLogicalWidth - 32, y + 20);
-    y += 20 + 16;
     lay.content_bottom = y;
-    const int bw = 128;
-    lay.btn_cancel = logical_rect(dpi_, kLogicalWidth - 32 - bw * 2 - 8, y,
-                                  kLogicalWidth - 32 - bw - 8, y + 40);
-    lay.btn_apply = logical_rect(dpi_, kLogicalWidth - 32 - bw, y,
-                                 kLogicalWidth - 32, y + 40);
+
+    const int apply_text_px = text_measure(font_button_, applied_ ? L"Done" : L"Apply").cx;
+    const int cancel_text_px = text_measure(font_button_, L"Cancel").cx;
+    int w_apply = std::max(88, (apply_text_px * 96 + dpi_ - 1) / dpi_ + 32);
+    int w_cancel = std::max(88, (cancel_text_px * 96 + dpi_ - 1) / dpi_ + 32);
+    lay.btn_apply = logical_rect(dpi_, inner_r - w_apply, y, inner_r, y + kButtonH);
+    lay.btn_cancel = logical_rect(dpi_, inner_r - w_apply - 8 - w_cancel, y,
+                                  inner_r - w_apply - 8, y + kButtonH);
     return lay;
 }
 
@@ -194,19 +235,24 @@ RECT OptionsWindow::checkbox_rect(const RECT& row) const
     return RECT{left, top, left + size, top + size};
 }
 
-void OptionsWindow::draw_checkbox(const RECT& row, bool checked, bool enabled)
+void OptionsWindow::draw_checkbox(const RECT& box, bool checked, bool enabled)
 {
-    const RECT box = checkbox_rect(row);
     const int radius = S(4, dpi_);
     if (checked && enabled) {
         canvas_.boxed(box.left, box.top, box.right, box.bottom, radius, theme_.accent,
                       theme_.accent);
-        static const wchar_t kGlyphCheck[] = L"\uE73E";
-        canvas_.text(font_icon_, kGlyphCheck, box, DT_CENTER | DT_VCENTER,
+        const RECT glyph{box.left, box.top, box.right, box.bottom};
+        canvas_.text(font_icon_, L"\uE73E", glyph, DT_CENTER | DT_VCENTER,
                      theme_.on_accent);
-    } else {
+    } else if (checked) {
+        // Disabled checked: muted accent-tinted fill.
         canvas_.boxed(box.left, box.top, box.right, box.bottom, radius,
-                      theme_.control, theme_.border);
+                      blend_color(theme_.seg_bg, theme_.accent, 0.35), theme_.control_border);
+        canvas_.text(font_icon_, L"\uE73E", box, DT_CENTER | DT_VCENTER,
+                     theme_.text_disabled);
+    } else {
+        canvas_.boxed(box.left, box.top, box.right, box.bottom, radius, theme_.control,
+                      enabled ? theme_.control_border : theme_.separator);
     }
 }
 
@@ -225,47 +271,62 @@ bool OptionsWindow::create(HINSTANCE instance, HWND owner)
     wc.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(101), IMAGE_ICON,
                                                GetSystemMetrics(SM_CXSMICON),
                                                GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
-    // No class brush: WM_ERASEBKGND fills with the theme background, so no
-    // COLOR_WINDOW cream band can show during resize/first paint.
+    // No class brush: WM_ERASEBKGND fills with the theme background.
     wc.hbrBackground = nullptr;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.lpszClassName = lc_options_window_class_name();
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
-    dpi_ = owner ? static_cast<int>(GetDpiForWindow(owner)) : 96;
-    if (dpi_ <= 0)
-        dpi_ = 96;
-    rebuild_fonts();
+    int monitor_dpi = owner ? static_cast<int>(GetDpiForWindow(owner))
+                            : static_cast<int>(GetDpiForSystem());
+    if (monitor_dpi <= 0)
+        monitor_dpi = 96;
+    RECT work{};
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    const HMONITOR monitor = owner ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (monitor && GetMonitorInfoW(monitor, &mi))
+        work = mi.rcWork;
+    else
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int work_w = work.right - work.left;
+    const int work_h = work.bottom - work.top;
 
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     state_ = lc::shellcfg::read_state(exe);
     status_text_ = L"Changes take effect when you choose Apply.";
+    dpi_ = resolve_ui_dpi(monitor_dpi, work_w, work_h, kLogicalWidth, logical_height());
+    rebuild_fonts();
 
-    const int width = S(kLogicalWidth, dpi_);
-    const int height = S(logical_height(), dpi_);
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-    RECT window_rect{0, 0, width, height};
-    AdjustWindowRectEx(&window_rect, style, FALSE, WS_EX_DLGMODALFRAME);
+    // Custom Win11 frame: client spans the whole window rect (painted title strip).
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    int width = S(kLogicalWidth, dpi_);
+    int height = S(logical_height(), dpi_);
+    if (work_w > 0 && width > work_w)
+        width = work_w;
+    if (work_h > 0 && height > work_h)
+        height = work_h;
 
-    // Center on the owner window when there is one.
-    int x = CW_USEDEFAULT;
-    int y = CW_USEDEFAULT;
+    // Center on the owner window when there is one, clamped to the work area.
+    int x = work.left + (work_w - width) / 2;
+    int y = work.top + (work_h - height) / 2;
     if (owner) {
         RECT owner_rect{};
         GetWindowRect(owner, &owner_rect);
-        x = owner_rect.left + ((owner_rect.right - owner_rect.left) -
-                               (window_rect.right - window_rect.left)) / 2;
-        y = owner_rect.top + ((owner_rect.bottom - owner_rect.top) -
-                              (window_rect.bottom - window_rect.top)) / 2;
+        x = owner_rect.left + ((owner_rect.right - owner_rect.left) - width) / 2;
+        y = owner_rect.top + ((owner_rect.bottom - owner_rect.top) - height) / 2;
+    }
+    if (work_w > 0 && work_h > 0) {
+        x = std::clamp<int>(x, work.left, std::max<int>(work.left, work.right - width));
+        y = std::clamp<int>(y, work.top, std::max<int>(work.top, work.bottom - height));
     }
 
     const std::wstring options_title =
-        std::wstring(L"LightCompressor Options") + lc_title_suffix();
+        std::wstring(L"Options") + lc_title_suffix();
     hwnd_ = CreateWindowExW(WS_EX_DLGMODALFRAME, lc_options_window_class_name(),
                             options_title.c_str(),
-                            style, x, y, window_rect.right - window_rect.left,
-                            window_rect.bottom - window_rect.top, owner, nullptr,
+                            style, x, y, width, height, owner, nullptr,
                             instance, this);
     if (!hwnd_)
         return false;
@@ -284,9 +345,9 @@ void OptionsWindow::rebuild_fonts()
     const wchar_t* display_face = L"Segoe UI Variable Display";
     const wchar_t* text_face = L"Segoe UI Variable Text";
     font_title_ = make_ui_font(20, 600, display_face, dpi_);
-    font_section_ = make_ui_font(13, 600, text_face, dpi_);
+    font_section_ = make_ui_font(14, 600, display_face, dpi_);
     font_eyebrow_ = make_ui_font(11, 600, text_face, dpi_);
-    font_label_ = make_ui_font(12, 400, text_face, dpi_);
+    font_label_ = make_ui_font(13, 400, text_face, dpi_);
     font_small_ = make_ui_font(11, 400, text_face, dpi_);
     font_status_ = make_ui_font(12, 600, text_face, dpi_);
     font_button_ = make_ui_font(12, 600, text_face, dpi_);
@@ -384,12 +445,30 @@ LRESULT CALLBACK OptionsWindow::window_proc(HWND hwnd, UINT message, WPARAM wpar
 LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message) {
+    case WM_NCCREATE:
+        return DefWindowProcW(hwnd_, message, wparam, lparam);
+    case WM_NCCALCSIZE:
+        if (wparam == TRUE)
+            return 0;
+        break;
+    case WM_NCPAINT:
+        return 0;
+    case WM_NCACTIVATE:
+        return TRUE;
+    case WM_NCHITTEST: {
+        POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(hwnd_, &pt);
+        const Layout lay = layout();
+        if (pt_in(lay.caption_close, pt))
+            return HTCLIENT;
+        if (hwnd_ && pt.y >= 0 && pt.y < S(kOptTitleStripH, dpi_) && pt.y > S(3, dpi_))
+            return HTCAPTION;
+        return HTCLIENT;
+    }
     case WM_PAINT:
         paint();
         return 0;
     case WM_ERASEBKGND: {
-        // Fill with the theme background ourselves (class brush is null):
-        // returning 1 with no fill left the default cream window color.
         RECT client{};
         GetClientRect(hwnd_, &client);
         HBRUSH brush = CreateSolidBrush(theme_.bg);
@@ -399,26 +478,47 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
         }
         return 1;
     }
+    case WM_THEMECHANGED:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        theme_ = load_theme(0, true);
+        apply_window_theme(hwnd_, theme_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
     case WM_SETTINGCHANGE:
         if (lparam == 0 ||
             (lparam && wcsstr(reinterpret_cast<const wchar_t*>(lparam),
                               L"ImmersiveColorSet"))) {
-            theme_ = load_theme();
+            theme_ = load_theme(0, true);
             apply_window_theme(hwnd_, theme_);
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         break;
     case WM_MOUSEMOVE: {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = hwnd_;
+            TrackMouseEvent(&tme);
+        }
         if (pt.x != hover_pt_.x || pt.y != hover_pt_.y) {
             hover_pt_ = pt;
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
     }
+    case WM_MOUSELEAVE:
+        hover_pt_ = POINT{-1, -1};
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         const Layout lay = layout();
+        if (pt_in(lay.caption_close, pt)) {
+            close_dialog();
+            return 0;
+        }
         if (pt_in(lay.btn_cancel, pt)) {
             close_dialog();
             return 0;
@@ -493,47 +593,65 @@ void OptionsWindow::paint(HDC target)
     }
 
     const Layout lay = layout();
-    const int radius_ctrl = S(8, dpi_);
+    const Theme& th = theme_;
+    const int radius_ctrl = S(6, dpi_);
+    const int radius_card = S(kOptCardRadius, dpi_);
+    POINT cursor = hover_pt_;
 
-    auto neutral_button = [&](const RECT& r, bool enabled) {
-        const bool hover = enabled && pt_in(r, hover_pt_);
-        const COLORREF fill = !enabled ? theme_.pressed
-                                       : (hover ? theme_.hover : theme_.control);
-        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill, theme_.border);
-    };
-    auto accent_button = [&](const RECT& r) {
-        const bool hover = pt_in(r, hover_pt_);
-        const bool pressed = hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
-        const COLORREF fill = pressed ? theme_.accent_pressed
-                                      : (hover ? theme_.accent_hover : theme_.accent);
-        canvas_.boxed(r.left, r.top, r.right, r.bottom, S(5, dpi_), fill, fill);
-    };
+    // ---- Title strip (Mica wash + close caption button) --------------------
+    {
+        const int strip_h = S(kOptTitleStripH, dpi_);
+        paint_mica_strip(canvas_, th, 0, 0, width, strip_h, dpi_);
+        canvas_.fill_rect(0, strip_h - std::max(1, S(1, dpi_)), width, strip_h, th.title_edge);
+        const RECT ti = lay.title_icon;
+        const HICON icon =
+            hwnd_ ? reinterpret_cast<HICON>(
+                        static_cast<LONG_PTR>(SendMessageW(hwnd_, WM_GETICON, ICON_SMALL, 0)))
+                  : nullptr;
+        if (icon) {
+            const int isz = S(20, dpi_);
+            DrawIconEx(canvas_.dc(), ti.left, ti.top, icon, isz, isz, 0, nullptr, DI_NORMAL);
+            canvas_.sync_gdi();
+        } else if (hwnd_) {
+            // icon_ not cached on the dialog: icon font fallback via the class icon is
+            // unavailable in the windowless harness, so draw a small accent tile.
+            canvas_.boxed(ti.left, ti.top, ti.right, ti.bottom, S(5, dpi_), th.accent, th.accent);
+            canvas_.text(font_icon_, L"\uE7B8", ti, DT_CENTER | DT_VCENTER, th.on_accent);
+        } else {
+            canvas_.boxed(ti.left, ti.top, ti.right, ti.bottom, S(5, dpi_), th.accent, th.accent);
+            canvas_.text(font_icon_, L"\uE7B8", ti, DT_CENTER | DT_VCENTER, th.on_accent);
+        }
+        const std::wstring title = std::wstring(L"Options") + lc_title_suffix();
+        canvas_.text(font_status_, title, lay.title, DT_LEFT | DT_VCENTER,
+                     th.title_text_active);
+        paint_caption_button(canvas_, th, lay.caption_close, 2,
+                             pt_in(lay.caption_close, cursor), false, false, dpi_);
+    }
 
-    // Centered title + secondary subtitle (family prompt composition).
-    canvas_.text(font_title_, L"Options", lay.title, DT_CENTER | DT_VCENTER, theme_.text);
-    const RECT subtitle = logical_rect(dpi_, 16, 52, kLogicalWidth - 16, 72);
-    canvas_.text(font_small_, L"File associations, shortcuts and Explorer integration",
-                 subtitle, DT_CENTER | DT_VCENTER, theme_.text2);
-
-    auto section_header = [&](const RECT& r, const wchar_t* label) {
-        canvas_.text(font_section_, label, r, DT_LEFT | DT_VCENTER, theme_.text);
+    // Body background (soft tinted chrome) + elevated cards.
+    canvas_.fill_rect(0, S(kOptTitleStripH, dpi_), width, height, th.chrome);
+    auto card = [&](const RECT& r) {
+        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_card, th.card, th.card_border);
     };
     auto checkbox_row = [&](const RECT& r, const wchar_t* label, bool checked, bool enabled) {
-        const bool hover = enabled && pt_in(r, hover_pt_);
+        const bool hover = enabled && pt_in(r, cursor);
         if (hover)
-            canvas_.boxed(r.left, r.top, r.right, r.bottom, S(6, dpi_), theme_.hover,
-                          theme_.hover);
-        draw_checkbox(r, checked, enabled);
-        RECT text_rect{r.left + S(32, dpi_), r.top, r.right - S(8, dpi_), r.bottom};
+            canvas_.round_fill(r.left, r.top + S(2, dpi_), r.right, r.bottom - S(2, dpi_),
+                               radius_ctrl, th.cmd_hover);
+        const RECT box = checkbox_rect(r);
+        draw_checkbox(box, checked, enabled);
+        const RECT text_rect{r.left + S(32, dpi_), r.top, r.right - S(8, dpi_), r.bottom};
         canvas_.text(font_label_, label, text_rect, DT_LEFT | DT_VCENTER,
-                     enabled ? theme_.text : theme_.text2);
+                     enabled ? th.text : th.text_disabled);
     };
 
-    // Associate section: checkbox grid over shellcfg extensions.
-    section_header(lay.assoc_header, L"Associate LightCompressor with");
+    // Associate card.
+    card(lay.card_assoc);
+    canvas_.text(font_section_, L"Associate LightCompressor with", lay.assoc_header,
+                 DT_LEFT | DT_VCENTER, th.text);
     if (state_.extensions.empty()) {
         canvas_.text(font_small_, L"No extensions available.", lay.assoc_empty,
-                     DT_LEFT | DT_VCENTER, theme_.text2);
+                     DT_LEFT | DT_VCENTER, th.text2);
     } else {
         for (size_t i = 0; i < lay.assoc_rows.size(); ++i) {
             const bool on = i < state_.assoc_on.size() && state_.assoc_on[i];
@@ -541,53 +659,66 @@ void OptionsWindow::paint(HDC target)
         }
     }
 
-    // Interface section: per-user shortcuts.
-    section_header(lay.iface_header, L"Interface");
+    // Interface card.
+    card(lay.card_iface);
+    canvas_.text(font_section_, L"Interface", lay.iface_header, DT_LEFT | DT_VCENTER, th.text);
     checkbox_row(lay.row_desktop, L"Desktop shortcut", state_.desktop_shortcut, true);
     checkbox_row(lay.row_start_menu, L"Start menu shortcut", state_.start_menu_shortcut,
                  true);
 
-    // Shell integration section: disabled with an explanation until an
-    // installed build (manifest + DLL next to the exe) is present.
-    section_header(lay.shell_header, L"Shell integration");
+    // Shell integration card.
+    card(lay.card_shell);
+    canvas_.text(font_section_, L"Shell integration", lay.shell_header, DT_LEFT | DT_VCENTER,
+                 th.text);
     const bool shell_enabled = state_.shell_available;
     checkbox_row(lay.row_integrate, L"Integrate with Explorer", state_.shell_integrate,
                  shell_enabled);
     checkbox_row(lay.row_icons, L"Icons in Explorer menu", state_.shell_icons, shell_enabled);
     if (!state_.shell_available) {
         canvas_.text(font_small_, L"Installed build required for Explorer menu",
-                     lay.shell_note, DT_LEFT | DT_VCENTER, theme_.warn);
+                     lay.shell_note, DT_LEFT | DT_VCENTER, th.warn);
     }
 
-    // Status line: live accent semibold, theme.bad on error. Ellipsize to the
-    // content width so long messages stay inside the card bounds.
-    std::wstring status_shown = status_text_;
+    // Status line: accent semibold, bad on error; ellipsized to the content width.
     {
         const int max_w = lay.status.right - lay.status.left;
-        if (canvas_.text_size(font_status_, status_shown).cx > max_w) {
+        std::wstring shown = status_text_;
+        if (canvas_.text_size(font_status_, shown).cx > max_w) {
             const std::wstring ellipsis = L"\u2026";
-            size_t count = status_shown.size();
+            size_t count = shown.size();
             while (count > 0) {
                 --count;
-                const std::wstring candidate = status_shown.substr(0, count) + ellipsis;
+                const std::wstring candidate = shown.substr(0, count) + ellipsis;
                 if (canvas_.text_size(font_status_, candidate).cx <= max_w) {
-                    status_shown = candidate;
+                    shown = candidate;
                     break;
                 }
             }
             if (count == 0)
-                status_shown = ellipsis;
+                shown = ellipsis;
         }
+        canvas_.text(font_status_, shown, lay.status, DT_LEFT | DT_VCENTER,
+                     status_is_error_ ? th.bad : th.accent);
     }
-    canvas_.text(font_status_, status_shown, lay.status, DT_LEFT | DT_VCENTER,
-                 status_is_error_ ? theme_.bad : theme_.accent);
 
-    neutral_button(lay.btn_cancel, true);
-    canvas_.text(font_button_, L"Cancel", lay.btn_cancel, DT_CENTER | DT_VCENTER,
-                 theme_.text);
+    // Buttons.
+    auto neutral_button = [&](const RECT& r) {
+        const bool hover = pt_in(r, cursor);
+        const bool pressed = hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+        const COLORREF fill = pressed ? th.pressed : (hover ? th.cmd_hover : th.control);
+        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill, th.control_border);
+    };
+    auto accent_button = [&](const RECT& r) {
+        const bool hover = pt_in(r, cursor);
+        const bool pressed = hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+        const COLORREF fill = pressed ? th.accent_pressed : (hover ? th.accent_hover : th.accent);
+        canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill, fill);
+    };
+    neutral_button(lay.btn_cancel);
+    canvas_.text(font_button_, L"Cancel", lay.btn_cancel, DT_CENTER | DT_VCENTER, th.text);
     accent_button(lay.btn_apply);
     canvas_.text(font_button_, applied_ ? L"Done" : L"Apply", lay.btn_apply,
-                 DT_CENTER | DT_VCENTER, theme_.on_accent);
+                 DT_CENTER | DT_VCENTER, th.on_accent);
 
     canvas_.end(0, 0);
     if (!target)

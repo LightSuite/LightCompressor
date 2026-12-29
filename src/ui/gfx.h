@@ -32,7 +32,14 @@ public:
 
     void fill_rect(int l, int t, int r, int b, COLORREF color);
     void round_fill(int l, int t, int r, int b, int radius, COLORREF color);
+    // Fill a rect whose top-right corner is rounded (outer window corner clip).
+    void fill_rect_top_right_round(int l, int t, int r, int b, int radius, COLORREF color);
     void boxed(int l, int t, int r, int b, int radius, COLORREF fill, COLORREF edge);
+    // Rounded outline of arbitrary thickness (outer edge in `edge`, inner in `fill`).
+    void ring(int l, int t, int r, int b, int radius, int thickness, COLORREF edge,
+              COLORREF fill);
+    // Anti-aliased capsule stroke between two points (thickness in pixels).
+    void line(int x0, int y0, int x1, int y1, int thickness, COLORREF color);
 
     void text(const UiFont& font, const std::wstring& value, RECT rect, UINT format, COLORREF color);
     SIZE text_size(const UiFont& font, const std::wstring& value);
