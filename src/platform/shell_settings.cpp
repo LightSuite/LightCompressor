@@ -11,10 +11,13 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <cwchar>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #include "../app_identity.h"
+#include "../app_version.h"
 #include "../assoc_support.h"
 #include "assoc_hash.h"
 #include "shell_settings.h"
@@ -286,6 +289,44 @@ bool developer_mode_enabled()
            value == 1;
 }
 
+// Cheap presence probe for the sparse shell package in the current user's
+// AppModel package repository (no PowerShell spawn). Used to skip redundant
+// Add-AppxPackage/Remove-AppxPackage work on repeated Apply calls.
+bool shell_package_registered_with_prefix(const std::wstring& prefix)
+{
+    const wchar_t* path =
+        L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return false;
+    bool found = false;
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512] = L"";
+        DWORD len = static_cast<DWORD>(std::size(name));
+        const LSTATUS rc = RegEnumKeyExW(key, index, name, &len, nullptr, nullptr, nullptr,
+                                         nullptr);
+        if (rc == ERROR_NO_MORE_ITEMS)
+            break;
+        if (rc == ERROR_SUCCESS && _wcsnicmp(name, prefix.c_str(), prefix.size()) == 0) {
+            found = true;
+            break;
+        }
+    }
+    RegCloseKey(key);
+    return found;
+}
+
+bool shell_package_registered()
+{
+    return shell_package_registered_with_prefix(L"LightCompressor.ShellExtension_");
+}
+
+bool shell_package_registered_current()
+{
+    return shell_package_registered_with_prefix(
+        std::wstring(L"LightCompressor.ShellExtension_") + LIGHTCOMPRESSOR_VERSION_WIDE + L".0_");
+}
+
 } // namespace
 
 OptionsState read_state(const std::wstring& exe_path)
@@ -332,6 +373,22 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
                         L"\"" + exe + L"\" \"%1\""))
         append_msg(error, L"Could not register the LightCompressor archive type for this user.");
 
+    std::vector<assoc_hash::DefaultRequest> requests;
+    enum class RequestKind { Enable, Disable, Restore };
+    struct RequestTag {
+        RequestKind kind;
+        size_t ext_index;
+    };
+    std::vector<RequestTag> tags;
+    auto add_request = [&](const std::wstring& ext, const std::wstring& progid, bool enable,
+                           RequestKind kind, size_t index) {
+        assoc_hash::DefaultRequest req;
+        req.ext = ext;
+        req.progid = progid;
+        req.enable = enable;
+        requests.push_back(std::move(req));
+        tags.push_back(RequestTag{kind, index});
+    };
     for (size_t i = 0; i < kAssocCount; ++i) {
         const bool on = i < state.assoc_on.size() && state.assoc_on[i];
         const std::wstring ext_key = L"Software\\Classes\\" + std::wstring(kAssocExts[i].ext);
@@ -352,45 +409,58 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
                                       L" with LightCompressor.");
             // The Classes value alone does not change the effective default
             // on Windows 10/11: Explorer follows the hash-protected
-            // UserChoice/UserChoiceLatest key. Write it (with the verified
-            // hash) so double-click really opens LightCompressor. A failure
-            // here (unknown hash scheme, self-check mismatch) is reported as
-            // a note, not a hard error: the registration still applied.
-            else if (opens_in_lightcompressor(kAssocExts[i].ext)) {
-                if (!assoc_hash::set_default(kAssocExts[i].ext, kProgId))
-                    append_msg(note, L"Could not set LightCompressor as the default app for ." +
-                                         std::wstring(kAssocExts[i].label) +
-                                         L" (Windows kept the previous default); pick it in "
-                                         L"Settings > Default apps.");
-                else if (std::wcscmp(kAssocExts[i].ext, L".tar") == 0 ||
-                         std::wcscmp(kAssocExts[i].ext, L".gz") == 0 ||
-                         std::wcscmp(kAssocExts[i].ext, L".tgz") == 0 ||
-                         std::wcscmp(kAssocExts[i].ext, L".tar.gz") == 0)
-                    // Verified live: hashes validate (cssxn verifier), yet
-                    // Explorer still shows the app picker for the tar/gz
-                    // family on this Windows build (native ArchiveFolder
-                    // handler). Only the Settings UI choice sticks there.
-                    append_msg(note, L"Windows protects the .tar/.gz default: if double-click "
-                                     L"shows the app picker, choose LightCompressor once in "
-                                     L"Settings > Default apps for .tar, .gz, .tgz, .tar.gz.");
-            }
+            // UserChoice/UserChoiceLatest key. Collect all default writes and
+            // apply them in ONE batch below (one context/verification pass,
+            // one SHChangeNotify at the end) so selecting all extensions does
+            // not freeze the UI on per-extension shell refreshes.
+            else if (opens_in_lightcompressor(kAssocExts[i].ext))
+                add_request(kAssocExts[i].ext, kProgId, true, RequestKind::Enable, i);
         } else {
             // Drop our per-user choice first so the extension falls back,
             // then restore the saved previous owner when one was recorded.
-            assoc_hash::clear_default(kAssocExts[i].ext, kProgId);
+            add_request(kAssocExts[i].ext, kProgId, false, RequestKind::Disable, i);
             if (saved_present && !saved.empty()) {
                 if (!reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, saved))
                     append_msg(error, L"Could not restore the previous handler for ." +
                                           std::wstring(kAssocExts[i].label) + L".");
-                else if (!assoc_hash::set_default(kAssocExts[i].ext, saved))
-                    append_msg(note, L"Could not restore the previous default app for ." +
-                                         std::wstring(kAssocExts[i].label) +
-                                         L"; pick it in Settings > Default apps.");
+                else
+                    add_request(kAssocExts[i].ext, saved, true, RequestKind::Restore, i);
             } else {
                 reg_delete_default_value(ext_key.c_str());
             }
         }
     }
+    if (!requests.empty()) {
+        std::vector<bool> results;
+        assoc_hash::apply_defaults_batch(requests, results, /*notify=*/false);
+        for (size_t i = 0; i < requests.size() && i < results.size(); ++i) {
+            const RequestTag& tag = tags[i];
+            const lc::assoc::AssocExt& spec = kAssocExts[tag.ext_index];
+            if (tag.kind == RequestKind::Enable && !results[i]) {
+                append_msg(note, L"Could not set LightCompressor as the default app for ." +
+                                     std::wstring(spec.label) +
+                                     L" (Windows kept the previous default); pick it in "
+                                     L"Settings > Default apps.");
+            } else if (tag.kind == RequestKind::Enable && results[i] &&
+                       (std::wcscmp(spec.ext, L".tar") == 0 ||
+                        std::wcscmp(spec.ext, L".gz") == 0 ||
+                        std::wcscmp(spec.ext, L".tgz") == 0 ||
+                        std::wcscmp(spec.ext, L".tar.gz") == 0)) {
+                // Verified live: hashes validate (cssxn verifier), yet
+                // Explorer still shows the app picker for the tar/gz family
+                // on this Windows build (native ArchiveFolder handler). Only
+                // the Settings UI choice sticks there.
+                append_msg(note, L"Windows protects the .tar/.gz default: if double-click "
+                                 L"shows the app picker, choose LightCompressor once in "
+                                 L"Settings > Default apps for .tar, .gz, .tgz, .tar.gz.");
+            } else if (tag.kind == RequestKind::Restore && !results[i]) {
+                append_msg(note, L"Could not restore the previous default app for ." +
+                                     std::wstring(spec.label) +
+                                     L"; pick it in Settings > Default apps.");
+            }
+        }
+    }
+    // Single association refresh after the whole batch.
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
 
     // --- Shortcuts (per-user) --------------------------------------------
@@ -436,32 +506,35 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
     // trust the cert per-user, register, retry once on 0x80073CFB.
     if (state.shell_integrate) {
         if (shell_available_in(dir)) {
-            const std::wstring msix = join_ws(dir, L"LightCompressor.identity.msix");
-            const std::wstring cer = join_ws(dir, L"lc-sign.cer");
-            std::wstring script =
-                L"if (Test-Path '" + cer +
-                L"') { Import-Certificate -FilePath '" + cer +
-                L"' -CertStoreLocation 'Cert:\\CurrentUser\\TrustedPeople' -ErrorAction SilentlyContinue | Out-Null }; "
-                L"try { Add-AppxPackage -Path '" + msix + L"' -ExternalLocation '" + dir +
-                L"' -ErrorAction Stop } catch { "
-                L"if ($_.Exception.Message -match '80073CFB') { "
-                L"Get-AppxPackage -Name '" + std::wstring(kPackageName) +
-                L"' | Remove-AppxPackage -ErrorAction SilentlyContinue; "
-                L"Add-AppxPackage -Path '" + msix + L"' -ExternalLocation '" + dir +
-                L"' -ErrorAction Stop } else { exit 1 } }";
-            const DWORD code = run_powershell(script);
-            if (code != 0) {
-                wchar_t buf[128] = L"";
-                swprintf(buf, std::size(buf), L"%lu", code);
-                append_msg(note, L"Explorer menu registration failed (exit " + std::wstring(buf) +
-                                     L"); the rest of the options were applied.");
+            if (!shell_package_registered_current()) {
+                const std::wstring msix = join_ws(dir, L"LightCompressor.identity.msix");
+                const std::wstring cer = join_ws(dir, L"lc-sign.cer");
+                std::wstring script =
+                    L"if (Test-Path '" + cer +
+                    L"') { Import-Certificate -FilePath '" + cer +
+                    L"' -CertStoreLocation 'Cert:\\CurrentUser\\TrustedPeople' -ErrorAction SilentlyContinue | Out-Null }; "
+                    L"try { Add-AppxPackage -Path '" + msix + L"' -ExternalLocation '" + dir +
+                    L"' -ErrorAction Stop } catch { "
+                    L"if ($_.Exception.Message -match '80073CFB') { "
+                    L"Get-AppxPackage -Name '" + std::wstring(kPackageName) +
+                    L"' | Remove-AppxPackage -ErrorAction SilentlyContinue; "
+                    L"Add-AppxPackage -Path '" + msix + L"' -ExternalLocation '" + dir +
+                    L"' -ErrorAction Stop } else { exit 1 } }";
+                const DWORD code = run_powershell(script);
+                if (code != 0) {
+                    wchar_t buf[128] = L"";
+                    swprintf(buf, std::size(buf), L"%lu", code);
+                    append_msg(note, L"Explorer menu registration failed (exit " +
+                                         std::wstring(buf) +
+                                         L"); the rest of the options were applied.");
+                }
             }
         } else {
             append_msg(note, L"The Explorer menu files (LightCompressor.identity.msix / "
                              L"lcshellext.dll) are not next to the exe, so the menu was not "
                              L"registered; the rest of the options were applied.");
         }
-    } else {
+    } else if (shell_package_registered()) {
         const std::wstring script = L"$p = Get-AppxPackage -Name '" + std::wstring(kPackageName) +
                                     L"' -ErrorAction SilentlyContinue; "
                                     L"if ($p) { Remove-AppxPackage -Package $p.PackageFullName "

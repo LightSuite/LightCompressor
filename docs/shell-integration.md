@@ -16,7 +16,7 @@ Living spec; current code and tests are normative where this differs.
 
 ## Runtime Options (per-user, `src\platform\shell_settings.*`)
 
-- HKCU ProgID/capabilities shadow writes, shortcuts via `IShellLinkW`, `Cascade`/`Icons`/`Integrate` under `HKCU\Software\LightCompressor\Shell`; DLL reads HKCU first, then HKLM.
+- HKCU ProgID/capabilities shadow writes, shortcuts via `IShellLinkW`, `Cascade`/`Icons`/`Integrate` under `HKCU\Software\LightCompressor\Shell`; DLL reads HKCU first, then HKLM. Association defaults apply in one `assoc_hash::apply_defaults_batch` pass (one SID/scheme/machine-id/UCL self-check, one `SHChangeNotify`); Options runs `apply_state` on a worker thread with an `Applying…` status so the UI stays responsive, and the sparse package presence probe in the HKCU AppModel package repo skips redundant PowerShell registration on repeated Apply calls.
 - Previous ProgIDs backed up once (merge, never overwrite) to `%APPDATA%\LightCompressor\assoc-backup.ini`, restored on uncheck; HKCU writes cannot remove an HKLM-wide association.
 - Sparse register/deregister only behind the Developer Mode check; partial failures return a note, hard registry/shortcut failures return an error.
 

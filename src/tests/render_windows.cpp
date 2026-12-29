@@ -2497,9 +2497,10 @@ void ux_flow_devwall(UxRun& ux, const Theme& theme)
     ux_init_options(opts, theme, ux.dpi);
     seed_options(opts, L"normal");
     opts.handle_message(WM_LBUTTONDOWN, 0, ux_lp(ux_center(opts.layout().btn_apply)));
-    ok = opts.applied_ && opts.done_ && lc_dev_mode();
+    ok = opts.applied_ && opts.done_ && !opts.applying_ &&
+         std::wcscmp(opts.apply_label(), L"Done") == 0 && lc_dev_mode();
     ux.step_options(opts, "s06_options_apply_walled_in_dev", ok,
-                    "Apply in DEV finishes without registry/shortcut/MSIX writes");
+                    "Apply in DEV finishes without registry/shortcut/MSIX writes; Applying state settled to Done");
 
     // Options shell-off still blocks shell rows and closes without apply.
     OptionsWindow off;

@@ -30,9 +30,9 @@ int main()
 {
     CHECK(LIGHTCOMPRESSOR_VERSION_MAJOR == 0);
     CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 2);
-    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 2);
-    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.2") == 0);
-    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.2") == 0);
+    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 3);
+    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.3") == 0);
+    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.3") == 0);
 
     // DEV identity (src/app_identity.h): off by default, DEV variants on,
     // prod variants again when switched back off.
@@ -299,6 +299,20 @@ int main()
             L".cab", L".iso", L".001"};
         for (const wchar_t* ext : menu_types)
             CHECK(has("Type=\"" + narrow(ext) + "\""));
+    }
+
+    // Batched default-association apply: empty request list is a no-op and
+    // clears stale results; disable requests for a non-owned extension do not
+    // report a change.
+    {
+        std::vector<assoc_hash::DefaultRequest> reqs;
+        std::vector<bool> out{true};
+        CHECK(!assoc_hash::apply_defaults_batch(reqs, out, false));
+        CHECK(out.empty());
+        reqs.push_back(assoc_hash::DefaultRequest{L".lc-no-such-ext",
+                                                  L"LightCompressor.Nonexistent", false});
+        CHECK(!assoc_hash::apply_defaults_batch(reqs, out, false));
+        CHECK(out.size() == 1 && !out[0]);
     }
 
     // Resolution-adaptive UI DPI (1024x640 logical main window).

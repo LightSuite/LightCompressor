@@ -985,38 +985,60 @@ std::string compute_legacy_hash(const std::wstring& base_info)
     return hash_from_packed(units);
 }
 
-bool set_default(const wchar_t* ext, const std::wstring& progid)
+namespace {
+
+void notify_assoc_changed()
 {
-    if (!ext || !*ext || progid.empty())
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+}
+
+struct MachineContext {
+    std::wstring sid;
+    std::wstring machine_id;
+    DWORD version = 0;
+    bool valid = false;
+};
+
+bool init_machine_context(MachineContext& ctx)
+{
+    ctx = MachineContext{};
+    ctx.sid = current_user_sid();
+    if (ctx.sid.empty())
         return false;
-    const std::wstring sid = current_user_sid();
-    if (sid.empty())
-        return false;
-    const DWORD version = hash_scheme_version(sid);
-    if (version > 1)
+    ctx.version = hash_scheme_version(ctx.sid);
+    if (ctx.version > 1)
         return false; // Unknown future scheme: never write a wrong hash.
-    bool ok = false;
-    if (version >= 1) {
-        const std::wstring machine_id = read_machine_id();
-        if (machine_id.empty())
+    if (ctx.version >= 1) {
+        ctx.machine_id = read_machine_id();
+        if (ctx.machine_id.empty())
             return false;
-        if (verify_existing_ucl(sid, machine_id) == 1)
+        if (verify_existing_ucl(ctx.sid, ctx.machine_id) == 1)
             return false; // Live hashes do not match this implementation.
-        ok = write_ucl(ext, progid, sid, machine_id);
+    }
+    ctx.valid = true;
+    return true;
+}
+
+bool set_default_internal(const wchar_t* ext, const std::wstring& progid,
+                          const MachineContext& ctx)
+{
+    if (!ext || !*ext || progid.empty() || !ctx.valid)
+        return false;
+    bool ok = false;
+    if (ctx.version >= 1) {
+        ok = write_ucl(ext, progid, ctx.sid, ctx.machine_id);
         // Dual-write the legacy UserChoice as a fallback: on this Windows
         // build Explorer silently rejects some UCL hashes (observed for
         // .tar/.gz while .zip validates) and then shows the app picker;
         // a valid legacy choice underneath still opens the right app.
-        ok = write_legacy(ext, progid, sid) || ok;
+        ok = write_legacy(ext, progid, ctx.sid) || ok;
     } else {
-        ok = write_legacy(ext, progid, sid);
+        ok = write_legacy(ext, progid, ctx.sid);
     }
-    if (ok)
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
     return ok;
 }
 
-bool clear_default(const wchar_t* ext, const std::wstring& progid)
+bool clear_default_internal(const wchar_t* ext, const std::wstring& progid)
 {
     if (!ext || !*ext || progid.empty())
         return false;
@@ -1036,9 +1058,59 @@ bool clear_default(const wchar_t* ext, const std::wstring& progid)
         RegDeleteTreeW(HKEY_CURRENT_USER, (base + L"\\UserChoice").c_str());
         changed = true;
     }
-    if (changed)
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
     return changed;
+}
+
+}  // namespace
+
+bool set_default(const wchar_t* ext, const std::wstring& progid)
+{
+    if (!ext || !*ext || progid.empty())
+        return false;
+    MachineContext ctx;
+    if (!init_machine_context(ctx))
+        return false;
+    const bool ok = set_default_internal(ext, progid, ctx);
+    if (ok)
+        notify_assoc_changed();
+    return ok;
+}
+
+bool clear_default(const wchar_t* ext, const std::wstring& progid)
+{
+    const bool changed = clear_default_internal(ext, progid);
+    if (changed)
+        notify_assoc_changed();
+    return changed;
+}
+
+bool apply_defaults_batch(const std::vector<DefaultRequest>& requests,
+                          std::vector<bool>& results, bool notify)
+{
+    results.assign(requests.size(), false);
+    bool needs_context = false;
+    for (const DefaultRequest& r : requests) {
+        if (r.enable) {
+            needs_context = true;
+            break;
+        }
+    }
+    MachineContext ctx;
+    if (needs_context && !init_machine_context(ctx))
+        // Context failure (unknown hash scheme / verification mismatch) fails
+        // every enable request; disable requests below can still clear keys.
+        ctx.valid = false;
+    bool any_changed = false;
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const DefaultRequest& r = requests[i];
+        const bool ok = r.enable ? set_default_internal(r.ext.c_str(), r.progid, ctx)
+                                 : clear_default_internal(r.ext.c_str(), r.progid);
+        results[i] = ok;
+        any_changed = any_changed || ok;
+    }
+    if (notify && any_changed)
+        notify_assoc_changed();
+    return any_changed;
 }
 
 } // namespace assoc_hash

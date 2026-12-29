@@ -585,6 +585,7 @@ void register_associations(const std::wstring& dir, const InstallChoices& c)
 void restore_associations()
 {
     const std::wstring ini = backup_ini_path();
+    std::vector<assoc_hash::DefaultRequest> default_requests;
     for (size_t i = 0; i < kAssocCount; ++i) {
         bool present = false;
         const std::wstring previous = read_backup_value(ini, kAssocExts[i].ext + 1, present);
@@ -596,10 +597,11 @@ void restore_associations()
         std::wstring choice;
         if (current_user_choice(kAssocExts[i].ext, choice) &&
             lower_ws(choice) == lower_ws(kProgId)) {
-            if (previous.empty())
-                assoc_hash::clear_default(kAssocExts[i].ext, kProgId);
-            else
-                assoc_hash::set_default(kAssocExts[i].ext, previous);
+            assoc_hash::DefaultRequest req;
+            req.ext = kAssocExts[i].ext;
+            req.progid = previous.empty() ? std::wstring(kProgId) : previous;
+            req.enable = !previous.empty();
+            default_requests.push_back(std::move(req));
         }
         std::wstring current;
         const bool had = reg_get_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, current);
@@ -609,6 +611,10 @@ void restore_associations()
             reg_delete_value(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr);
         else
             reg_set_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, previous);
+    }
+    if (!default_requests.empty()) {
+        std::vector<bool> results;
+        assoc_hash::apply_defaults_batch(default_requests, results, /*notify=*/true);
     }
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, (std::wstring(L"Software\\Classes\\") + kProgId).c_str());
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, (std::wstring(kCapabilitiesKey) + L"\\FileAssociations").c_str());

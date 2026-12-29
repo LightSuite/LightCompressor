@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <objbase.h>
@@ -32,6 +34,7 @@ constexpr int kOptCardRadius = 12;
 constexpr int kCardGap = 12;
 constexpr int kRowH = 32;
 constexpr int kButtonH = 36;
+constexpr UINT kMsgApplyDone = WM_APP + 0x41;
 
 int S(int logical, int dpi)
 {
@@ -59,6 +62,12 @@ public:
     // Runtime class name (src/app_identity.h): DEV variant in DEV builds.
     static constexpr int kLogicalWidth = 560;
 
+    ~OptionsWindow()
+    {
+        if (apply_thread_.joinable())
+            apply_thread_.join();
+    }
+
     bool create(HINSTANCE instance, HWND owner);
     void show();
     bool run_modal_loop();
@@ -71,6 +80,13 @@ private:
     void rebuild_fonts();
     void close_dialog();
     void apply_changes();
+    void finish_apply();
+    const wchar_t* apply_label() const
+    {
+        if (applied_)
+            return L"Done";
+        return applying_ ? L"Applying\u2026" : L"Apply";
+    }
 
     struct Layout {
         RECT title_strip{};
@@ -121,6 +137,11 @@ private:
     bool status_is_error_ = false;
     bool done_ = false;
     bool applied_ = false;
+    bool applying_ = false;
+    std::thread apply_thread_;
+    bool worker_ok_ = false;
+    std::wstring worker_error_;
+    std::wstring worker_note_;
     POINT hover_pt_{-1, -1};
 };
 
@@ -217,7 +238,7 @@ OptionsWindow::Layout OptionsWindow::layout() const
     y += 20 + 12;
     lay.content_bottom = y;
 
-    const int apply_text_px = text_measure(font_button_, applied_ ? L"Done" : L"Apply").cx;
+    const int apply_text_px = text_measure(font_button_, apply_label()).cx;
     const int cancel_text_px = text_measure(font_button_, L"Cancel").cx;
     int w_apply = std::max(88, (apply_text_px * 96 + dpi_ - 1) / dpi_ + 32);
     int w_cancel = std::max(88, (cancel_text_px * 96 + dpi_ - 1) / dpi_ + 32);
@@ -398,27 +419,69 @@ void OptionsWindow::close_dialog()
 
 void OptionsWindow::apply_changes()
 {
+    if (applying_)
+        return;
+    applying_ = true;
+    status_text_ = L"Applying\u2026";
+    status_is_error_ = false;
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring error;
-    std::wstring note;
-    const bool ok = lc::shellcfg::apply_state(state_, exe, error, note);
-    if (!ok) {
-        status_text_ = error.empty() ? L"Could not apply the settings." : error;
+    if (!hwnd_) {
+        // Windowless harness/test seam: no message loop to post completion to.
+        worker_error_.clear();
+        worker_note_.clear();
+        worker_ok_ = lc::shellcfg::apply_state(state_, exe, worker_error_, worker_note_);
+        finish_apply();
+        return;
+    }
+    if (apply_thread_.joinable())
+        apply_thread_.join();
+    const lc::shellcfg::OptionsState snapshot = state_;
+    const std::wstring exe_path(exe);
+    const HWND hwnd = hwnd_;
+    // Association hashing/registry writes and (when needed) sparse-package
+    // registration run off the UI thread; the dialog stays responsive and
+    // settles on kMsgApplyDone.
+    apply_thread_ = std::thread([this, snapshot, exe_path, hwnd]() {
+        std::wstring error;
+        std::wstring note;
+        const bool ok = lc::shellcfg::apply_state(snapshot, exe_path, error, note);
+        worker_ok_ = ok;
+        worker_error_ = std::move(error);
+        worker_note_ = std::move(note);
+        if (hwnd && IsWindow(hwnd))
+            PostMessageW(hwnd, kMsgApplyDone, 0, 0);
+    });
+}
+
+void OptionsWindow::finish_apply()
+{
+    if (apply_thread_.joinable())
+        apply_thread_.join();
+    applying_ = false;
+    if (!worker_ok_) {
+        status_text_ = worker_error_.empty() ? L"Could not apply the settings." : worker_error_;
         status_is_error_ = true;
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
     applied_ = true;
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
     // Refresh from the service so the dialog reflects what is really on
     // disk/registry after a partial apply.
     state_ = lc::shellcfg::read_state(exe);
-    if (!note.empty()) {
+    if (!worker_note_.empty()) {
         // Partial/sparse success (e.g. shell registration needs Developer
         // Mode): stay open with the accent status; Apply becomes Done.
-        status_text_ = note;
+        status_text_ = worker_note_;
         status_is_error_ = false;
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
         return;
     }
     close_dialog();
@@ -512,7 +575,12 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
         hover_pt_ = POINT{-1, -1};
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
+    case kMsgApplyDone:
+        finish_apply();
+        return 0;
     case WM_LBUTTONDOWN: {
+        if (applying_)
+            return 0;
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         const Layout lay = layout();
         if (pt_in(lay.caption_close, pt)) {
@@ -554,11 +622,14 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
     }
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
-            close_dialog();
+            if (!applying_)
+                close_dialog();
             return 0;
         }
         break;
     case WM_CLOSE:
+        if (applying_)
+            return 0;
         close_dialog();
         return 0;
     case WM_DESTROY:
@@ -717,7 +788,7 @@ void OptionsWindow::paint(HDC target)
     neutral_button(lay.btn_cancel);
     canvas_.text(font_button_, L"Cancel", lay.btn_cancel, DT_CENTER | DT_VCENTER, th.text);
     accent_button(lay.btn_apply);
-    canvas_.text(font_button_, applied_ ? L"Done" : L"Apply", lay.btn_apply,
+    canvas_.text(font_button_, apply_label(), lay.btn_apply,
                  DT_CENTER | DT_VCENTER, th.on_accent);
 
     canvas_.end(0, 0);
