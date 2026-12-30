@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "../platform/window_placement.h"
 #include "gfx.h"
 #include "lc_api.h"
 #include "progress_dialog.h"
@@ -312,6 +313,8 @@ private:
     void set_status(const std::wstring& text, bool error);
     void load_config();
     void save_config() const;
+    void update_window_placement();
+    void restore_window_placement();
     std::wstring fit_text(const std::wstring& text, int max_width_px,
                           const UiFont& font);
 
@@ -322,6 +325,7 @@ private:
     int monitor_dpi_ = 96;
     HMONITOR last_monitor_ = nullptr;
     bool adjusting_window_ = false;
+    lc::placement::WindowPlacement window_placement_;
 
     UiFont font_title_;    // page title: 22 semibold
     UiFont font_section_;  // card title: 13 semibold

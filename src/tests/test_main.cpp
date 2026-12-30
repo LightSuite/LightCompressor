@@ -12,6 +12,7 @@
 #include "../assoc_support.h"
 #include "assoc_hash.h"
 #include "ui_scale.h"
+#include "window_placement.h"
 
 // Pure placeholder tests for the app shell: no window, no user state.
 static int checks = 0;
@@ -30,9 +31,9 @@ int main()
 {
     CHECK(LIGHTCOMPRESSOR_VERSION_MAJOR == 0);
     CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 2);
-    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 3);
-    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.3") == 0);
-    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.3") == 0);
+    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 4);
+    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.4") == 0);
+    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.4") == 0);
 
     // DEV identity (src/app_identity.h): off by default, DEV variants on,
     // prod variants again when switched back off.
@@ -325,6 +326,45 @@ int main()
     CHECK(resolve_ui_dpi(144, 2560, 1400, 1024, 640) == 144);
     CHECK(resolve_ui_dpi(0, 1920, 1040, 1024, 640) == 96);
     CHECK(resolve_ui_dpi(-1, 0, 0, 1024, 640) == 96);
+
+    // Window placement clamp: centered default, off-screen pulled in, sizes
+    // clamped to the work area, negative-monitor coordinates preserved.
+    {
+        using lc::placement::WindowPlacement;
+        WindowPlacement p;
+        p.w = 1024;
+        p.h = 640;
+        WindowPlacement c = lc::placement::clamp_window_placement(p, 0, 0, 1920, 1040);
+        CHECK(c.position_set);
+        CHECK(c.x == (1920 - 1024) / 2);
+        CHECK(c.y == (1040 - 640) / 2);
+        WindowPlacement off;
+        off.x = 5000;
+        off.y = -3000;
+        off.w = 2000;
+        off.h = 1500;
+        off.position_set = true;
+        c = lc::placement::clamp_window_placement(off, 0, 0, 1920, 1040);
+        CHECK(c.w == 1920 && c.h == 1040);
+        CHECK(c.x == 0 && c.y == 0);
+        WindowPlacement left;
+        left.x = -1920;
+        left.y = 0;
+        left.w = 1024;
+        left.h = 640;
+        left.position_set = true;
+        c = lc::placement::clamp_window_placement(left, -1920, 0, 0, 1040);
+        CHECK(c.x == -1920 && c.y == 0);
+        WindowPlacement tiny;
+        tiny.w = 100;
+        tiny.h = 100;
+        c = lc::placement::clamp_window_placement(tiny, 0, 0, 800, 500, 940, 600);
+        CHECK(c.w == 800 && c.h == 500);
+        CHECK(c.x == 0 && c.y == 0);
+        tiny.maximized = true;
+        c = lc::placement::clamp_window_placement(tiny, 0, 0, 1920, 1040);
+        CHECK(c.maximized);
+    }
 
     if (failures != 0) {
         std::fprintf(stderr, "TEST_FAILED %d of %d checks\n", failures, checks);

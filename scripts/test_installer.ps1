@@ -91,6 +91,17 @@ try {
     Check (Test-Path $StartLink) "Start menu program group shortcut exists"
     Check (Test-Path $Sentinel) "sentinel survives install"
 
+    # --- Flag pass: --no-shell skips package files; option flags accepted ----
+    $Tmp2 = Join-Path ([IO.Path]::GetTempPath()) ("LightCompressor-flag-test-" + [guid]::NewGuid().ToString("N"))
+    $rc = Invoke-Setup "--unattended --dir `"$Tmp2`" --no-system --no-shell --no-associations --no-desktop --no-startmenu --no-launch"
+    Check ($rc -eq 0) "unattended install with option flags exits 0"
+    Check (Test-Path (Join-Path $Tmp2 "LightCompressor.exe")) "flag install deploys the exe"
+    Check (-not (Test-Path (Join-Path $Tmp2 "AppxManifest.xml"))) "--no-shell skips shell package files"
+    $rc = Invoke-Setup "--uninstall --unattended --dir `"$Tmp2`" --no-system"
+    Check ($rc -eq 0) "flag install uninstalls cleanly"
+    Check (Wait-Until { -not (Test-Path $Tmp2) } 5000) "flag install folder is gone"
+    if (Test-Path $Tmp2) { Remove-Item -LiteralPath $Tmp2 -Recurse -Force -ErrorAction SilentlyContinue }
+
     $rc = Invoke-Setup "--uninstall --unattended $InstallArgs --no-system"
     Check ($rc -eq 0) "unattended uninstall exits 0"
     Check (Wait-Until { -not (Test-Path $Tmp) }) "install folder is gone"
@@ -105,6 +116,7 @@ try {
         Wait-Until { -not (Test-Path $Tmp) } 5000 | Out-Null
     }
     if (Test-Path $Tmp) { Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($Tmp2 -and (Test-Path $Tmp2)) { Remove-Item -LiteralPath $Tmp2 -Recurse -Force -ErrorAction SilentlyContinue }
     if ($hadDesktopLink) {
         Copy-Item -LiteralPath (Join-Path $BackupDir "desktop.lnk") $DesktopLink -Force -ErrorAction SilentlyContinue
     } elseif (Test-Path $DesktopLink) {

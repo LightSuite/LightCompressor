@@ -323,18 +323,25 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
     {
         lc::ui::ComStaScope com_scope;
         MainWindow window;
+        std::thread pending_assoc_thread;
         if (window.create(instance)) {
-            // First launch after installation: apply the installer's
-            // pending file associations as this user (runs exactly once).
-            (void)lc::shellcfg::apply_pending_associations();
             if (!initial_paths.empty())
                 window.add_initial_paths(initial_paths);
             window.show(show_command);
+            // First launch after installation: apply the installer's pending
+            // file associations as this user (exactly once) on a background
+            // worker after the window is shown, so startup never freezes on
+            // registry/hash work. apply_state initializes COM itself.
+            pending_assoc_thread = std::thread([]() {
+                (void)lc::shellcfg::apply_pending_associations();
+            });
             MSG msg{};
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            if (pending_assoc_thread.joinable())
+                pending_assoc_thread.join();
             exit_code = static_cast<int>(msg.wParam);
         } else {
             MessageBoxW(nullptr, L"LightCompressor could not create its main window.",

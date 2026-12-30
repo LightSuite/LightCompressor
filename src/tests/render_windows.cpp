@@ -508,6 +508,8 @@ int render_options(const std::wstring& out_dir, const wchar_t* name, bool dark, 
     opts.hover_pt_ = POINT{-1, -1};
     opts.rebuild_fonts();
     seed_options(opts, name);
+    if (wcscmp(name, L"about-focus") == 0)
+        opts.focus_ = 1;
     DibDC d;
     if (!d.create(scaled(OptionsWindow::kLogicalWidth, dpi),
                   scaled(opts.logical_height(), dpi), theme.bg)) {
@@ -1105,8 +1107,27 @@ void ux_flow_options(UxRun& ux, const Theme& theme)
     OptionsWindow opts;
     ux_init_options(opts, theme, ux.dpi);
     seed_options(opts, L"normal");
-    bool ok = opts.state_.assoc_on.size() == 9 && opts.state_.assoc_on[0];
-    ux.step_options(opts, "s01_seed", ok, "9 fake extensions seeded");
+    bool ok = false;
+    {
+        const OptionsWindow::Layout lay = opts.layout();
+        const int height_px = MulDiv(opts.logical_height(), ux.dpi, 96);
+        const bool geom =
+            lay.card_assoc.right <= lay.card_iface.left &&
+            lay.card_iface.top == lay.card_assoc.top &&
+            lay.card_iface.bottom <= lay.card_shell.top &&
+            lay.card_assoc.bottom <= lay.card_about.top &&
+            lay.card_shell.bottom <= lay.card_about.top &&
+            lay.card_about.left == lay.card_assoc.left &&
+            lay.card_about.right == lay.card_iface.right &&
+            lay.about_button.bottom - lay.about_button.top == MulDiv(32, ux.dpi, 96) &&
+            lay.btn_apply.bottom - lay.btn_apply.top == MulDiv(32, ux.dpi, 96) &&
+            lay.btn_cancel.bottom - lay.btn_cancel.top == MulDiv(32, ux.dpi, 96) &&
+            lay.btn_cancel.right <= lay.btn_apply.left && lay.status.top > lay.card_about.bottom &&
+            lay.btn_apply.bottom <= height_px && lay.btn_cancel.left >= lay.status.left - 1;
+        ok = opts.state_.assoc_on.size() == 9 && opts.state_.assoc_on[0] && geom;
+        ux.step_options(opts, "s01_seed", ok,
+                        "9 fake extensions seeded; two-column geometry");
+    }
 
     opts.handle_message(WM_LBUTTONDOWN, 0, ux_lp(ux_center(opts.layout().assoc_rows[0])));
     ok = !opts.state_.assoc_on[0] && !opts.done_ && !opts.applied_;
@@ -1129,6 +1150,21 @@ void ux_flow_options(UxRun& ux, const Theme& theme)
     ok = !opts.state_.shell_integrate && opts.state_.shell_icons;
     ux.step_options(opts, "s04_shell_toggles_when_available", ok,
                     "shell rows toggle when available");
+
+    {
+        std::wstring opened;
+        opts.open_url_seam_ = [&](const std::wstring& url, std::wstring&) {
+            opened = url;
+            return true;
+        };
+        const RECT about_btn = opts.layout().about_button;
+        opts.handle_message(WM_LBUTTONDOWN, 0, ux_lp(ux_center(about_btn)));
+        ok = opened == L"https://github.com/LightSuite/LightCompressor" && !opts.done_ &&
+             about_btn.bottom - about_btn.top == MulDiv(32, ux.dpi, 96) &&
+             about_btn.right - about_btn.left >= MulDiv(96, ux.dpi, 96);
+        ux.step_options(opts, "s04b_about_button_explicit_shell", ok,
+                        "About GitHub button uses explicit ShellExecute seam");
+    }
 
     opts.handle_message(WM_KEYDOWN, VK_ESCAPE, 0);
     ok = opts.done_ && !opts.applied_;
@@ -2879,6 +2915,7 @@ const ScreenCase kCases[] = {
     {L"main", L"error"},        {L"main", L"browse"},     {L"main", L"browse-empty"},
     {L"main", L"hover-close"},  {L"main", L"hover-min"},  {L"main", L"hover-max"},
     {L"options", L"normal"},    {L"options", L"shell-off"}, {L"options", L"empty-ext"},
+    {L"options", L"about-focus"},
 };
 
 int run_all(const std::wstring& out_dir, const wchar_t* only_screen, bool full)

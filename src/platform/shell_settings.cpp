@@ -171,13 +171,81 @@ std::wstring backup_ini_path()
     return join_ws(join_ws(known_folder(CSIDL_APPDATA), kAppName), L"assoc-backup.ini");
 }
 
-std::wstring read_backup_value(const std::wstring& ini, const wchar_t* key, bool& present)
+// Loads the [Assoc] backup section once per apply_state and writes it back
+// once if any entry was added (never overwrites an existing saved value).
+struct BackupIni {
+    std::wstring path;
+    std::vector<std::pair<std::wstring, std::wstring>> entries;
+    bool loaded = false;
+    bool dirty = false;
+
+    void load(const std::wstring& ini)
+    {
+        if (loaded)
+            return;
+        loaded = true;
+        path = ini;
+        std::vector<wchar_t> buf(64 * 1024, L'\0');
+        const DWORD n = GetPrivateProfileSectionW(L"Assoc", buf.data(),
+                                                  static_cast<DWORD>(buf.size()), path.c_str());
+        size_t pos = 0;
+        while (pos < n) {
+            const std::wstring line(&buf[pos]);
+            pos += line.size() + 1;
+            if (line.empty())
+                continue;
+            const size_t eq = line.find(L'=');
+            if (eq == std::wstring::npos)
+                continue;
+            entries.emplace_back(line.substr(0, eq), line.substr(eq + 1));
+        }
+    }
+
+    bool find(const std::wstring& key, std::wstring& value) const
+    {
+        for (const auto& kv : entries) {
+            if (_wcsicmp(kv.first.c_str(), key.c_str()) == 0) {
+                value = kv.second;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool save(const std::wstring& key, const std::wstring& value)
+    {
+        std::wstring existing;
+        if (find(key, existing))
+            return true;
+        entries.emplace_back(key, value);
+        dirty = true;
+        return true;
+    }
+
+    bool flush()
+    {
+        if (!dirty)
+            return true;
+        std::wstring section;
+        for (const auto& kv : entries) {
+            section += kv.first;
+            section += L'=';
+            section += kv.second;
+            section += L'\0';
+        }
+        section += L'\0';
+        dirty = false;
+        return WritePrivateProfileSectionW(L"Assoc", section.c_str(), path.c_str()) != 0;
+    }
+};
+
+bool reg_ensure_string(HKEY root, const wchar_t* subkey, const wchar_t* name,
+                       const std::wstring& value)
 {
-    wchar_t buf[MAX_PATH * 4] = L"";
-    const DWORD n = GetPrivateProfileStringW(L"Assoc", key, L"\x1", buf,
-                                             static_cast<DWORD>(std::size(buf)), ini.c_str());
-    present = !(n == 1 && buf[0] == L'\x01');
-    return present ? std::wstring(buf, n) : std::wstring();
+    std::wstring current;
+    if (reg_get_string(root, subkey, name, current) && current == value)
+        return true;
+    return reg_set_string(root, subkey, name, value);
 }
 
 // Shell settings: HKCU first, HKLM fallback, default true (setup semantics).
@@ -364,13 +432,17 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
     // --- Associations (HKCU) ---------------------------------------------
     const std::wstring ini = backup_ini_path();
     SHCreateDirectoryExW(nullptr, parent_dir(ini).c_str(), nullptr);
+    BackupIni backup;
+    backup.load(ini);
 
+    bool assoc_changed = false;
     const std::wstring progid_key = std::wstring(L"Software\\Classes\\") + kProgId;
-    if (!reg_set_string(HKEY_CURRENT_USER, progid_key.c_str(), nullptr, L"LightCompressor Archive") ||
-        !reg_set_string(HKEY_CURRENT_USER, (progid_key + L"\\DefaultIcon").c_str(), nullptr,
-                        L"\"" + exe + L"\",0") ||
-        !reg_set_string(HKEY_CURRENT_USER, (progid_key + L"\\shell\\open\\command").c_str(), nullptr,
-                        L"\"" + exe + L"\" \"%1\""))
+    if (!reg_ensure_string(HKEY_CURRENT_USER, progid_key.c_str(), nullptr,
+                           L"LightCompressor Archive") ||
+        !reg_ensure_string(HKEY_CURRENT_USER, (progid_key + L"\\DefaultIcon").c_str(), nullptr,
+                           L"\"" + exe + L"\",0") ||
+        !reg_ensure_string(HKEY_CURRENT_USER, (progid_key + L"\\shell\\open\\command").c_str(),
+                           nullptr, L"\"" + exe + L"\" \"%1\""))
         append_msg(error, L"Could not register the LightCompressor archive type for this user.");
 
     std::vector<assoc_hash::DefaultRequest> requests;
@@ -392,8 +464,9 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
     for (size_t i = 0; i < kAssocCount; ++i) {
         const bool on = i < state.assoc_on.size() && state.assoc_on[i];
         const std::wstring ext_key = L"Software\\Classes\\" + std::wstring(kAssocExts[i].ext);
-        bool saved_present = false;
-        const std::wstring saved = read_backup_value(ini, kAssocExts[i].ext + 1, saved_present);
+        const std::wstring backup_key = kAssocExts[i].ext + 1;
+        std::wstring saved;
+        const bool saved_present = backup.find(backup_key, saved);
         if (on) {
             // Save the previous ProgID once; never overwrite a saved value.
             if (!saved_present) {
@@ -401,10 +474,9 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
                 if (effective_progid(kAssocExts[i].ext, previous) &&
                     lower_ws(previous) == lower_ws(kProgId))
                     previous.clear(); // ours already: "no previous owner recorded"
-                WritePrivateProfileStringW(L"Assoc", kAssocExts[i].ext + 1, previous.c_str(),
-                                           ini.c_str());
+                backup.save(backup_key, previous);
             }
-            if (!reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, kProgId))
+            if (!reg_ensure_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, kProgId))
                 append_msg(error, L"Could not associate ." + std::wstring(kAssocExts[i].label) +
                                       L" with LightCompressor.");
             // The Classes value alone does not change the effective default
@@ -420,7 +492,7 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
             // then restore the saved previous owner when one was recorded.
             add_request(kAssocExts[i].ext, kProgId, false, RequestKind::Disable, i);
             if (saved_present && !saved.empty()) {
-                if (!reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, saved))
+                if (!reg_ensure_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, saved))
                     append_msg(error, L"Could not restore the previous handler for ." +
                                           std::wstring(kAssocExts[i].label) + L".");
                 else
@@ -430,9 +502,13 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
             }
         }
     }
+    if (!backup.flush())
+        append_msg(error, L"Could not save the association backup.");
     if (!requests.empty()) {
         std::vector<bool> results;
-        assoc_hash::apply_defaults_batch(requests, results, /*notify=*/false);
+        const bool batch_changed =
+            assoc_hash::apply_defaults_batch(requests, results, /*notify=*/false);
+        assoc_changed = assoc_changed || batch_changed;
         for (size_t i = 0; i < requests.size() && i < results.size(); ++i) {
             const RequestTag& tag = tags[i];
             const lc::assoc::AssocExt& spec = kAssocExts[tag.ext_index];
@@ -460,8 +536,10 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
             }
         }
     }
-    // Single association refresh after the whole batch.
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+    // Single association refresh after the whole batch, only when something
+    // changed (apply itself is idempotent).
+    if (assoc_changed)
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
 
     // --- Shortcuts (per-user) --------------------------------------------
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

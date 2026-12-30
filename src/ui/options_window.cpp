@@ -7,15 +7,18 @@
 #include "options_window.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include <objbase.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 #include "../app_identity.h"
+#include "../app_version.h"
 #include "../core/ui_scale.h"
 #include "gfx.h"
 #include "shell_settings.h"
@@ -32,9 +35,33 @@ constexpr int kWindowMargin = 16;
 constexpr int kOptCardPad = 16;
 constexpr int kOptCardRadius = 12;
 constexpr int kCardGap = 12;
+constexpr int kOptColumnGap = 12;
+constexpr int kLeftColumnW = 384;
 constexpr int kRowH = 32;
-constexpr int kButtonH = 36;
+constexpr int kButtonH = 32;
+constexpr int kToggleW = 40;
+constexpr int kToggleH = 20;
+constexpr int kAboutLineH = 22;
+constexpr int kAboutButtonH = 32;
 constexpr UINT kMsgApplyDone = WM_APP + 0x41;
+constexpr wchar_t kRepoUrl[] = L"https://github.com/LightSuite/LightCompressor";
+constexpr wchar_t kAboutButtonLabel[] = L"LightCompressor on GitHub";
+
+bool open_external_url(const std::wstring& url, std::wstring& error)
+{
+    error.clear();
+    if (lc_dev_mode()) {
+        error = L"Links are disabled in DEV mode.";
+        return false;
+    }
+    const HINSTANCE r =
+        ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(r) <= 32) {
+        error = L"Could not open the link in the default browser.";
+        return false;
+    }
+    return true;
+}
 
 int S(int logical, int dpi)
 {
@@ -60,7 +87,7 @@ bool ensure_com()
 class OptionsWindow {
 public:
     // Runtime class name (src/app_identity.h): DEV variant in DEV builds.
-    static constexpr int kLogicalWidth = 560;
+    static constexpr int kLogicalWidth = 940;
 
     ~OptionsWindow()
     {
@@ -72,6 +99,7 @@ public:
     void show();
     bool run_modal_loop();
     bool applied() const { return applied_; }
+    void focus_about() { focus_ = 1; }
 
 private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -80,7 +108,7 @@ private:
     void rebuild_fonts();
     void close_dialog();
     void apply_changes();
-    void finish_apply();
+    void finish_apply(unsigned generation);
     const wchar_t* apply_label() const
     {
         if (applied_)
@@ -106,6 +134,13 @@ private:
         RECT row_integrate{};
         RECT row_icons{};
         RECT shell_note{};
+        RECT card_about{};
+        RECT about_header{};
+        RECT about_version{};
+        RECT about_author{};
+        RECT about_button{};
+        RECT about_credits1{};
+        RECT about_credits2{};
         RECT assoc_empty{};
         RECT status{};
         RECT btn_cancel{};
@@ -115,7 +150,10 @@ private:
     int logical_height() const;
     Layout layout() const;
     void draw_checkbox(const RECT& box, bool checked, bool enabled);
+    void draw_toggle(const RECT& box, bool on, bool enabled, bool hover, bool pressed);
     RECT checkbox_rect(const RECT& row) const;
+    RECT toggle_rect(const RECT& row) const;
+    void open_link();
 
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
@@ -142,7 +180,10 @@ private:
     bool worker_ok_ = false;
     std::wstring worker_error_;
     std::wstring worker_note_;
+    unsigned apply_generation_ = 0;
+    std::function<bool(const std::wstring&, std::wstring&)> open_url_seam_;
     POINT hover_pt_{-1, -1};
+    int focus_ = 0;  // 0 none, 1 About GitHub, 2 Cancel, 3 Apply
 };
 
 int OptionsWindow::logical_height() const
@@ -150,20 +191,19 @@ int OptionsWindow::logical_height() const
     const int ext_count = static_cast<int>(state_.extensions.size());
     const int cols = 3;
     const int rows = ext_count > 0 ? (ext_count + cols - 1) / cols : 1;
-    int y = kOptTitleStripH + 12;  // 52
-    y += 14 + 20 + 8;           // card top pad + header + gap
-    y += rows * kRowH + kOptCardPad;  // grid + bottom pad
+    const int assoc_h = kOptCardPad + 20 + 8 + rows * kRowH + kOptCardPad;
+    const int iface_h = kOptCardPad + 20 + 8 + 2 * kRowH + kOptCardPad;
+    const int shell_h = kOptCardPad + 20 + 8 + 2 * kRowH + 20 + kOptCardPad;
+    const int columns_h = std::max(assoc_h, iface_h + kCardGap + shell_h);
+    const int about_h = kOptCardPad + 20 + 8 + 2 * kAboutLineH + 8 + kAboutButtonH + 8 +
+                        2 * kAboutLineH + kOptCardPad;
+    int y = kOptTitleStripH + kWindowMargin;
+    y += columns_h + kCardGap;
+    y += about_h + kCardGap;
+    y += 20;  // hint line
     y += kCardGap;
-    y += 14 + 20 + 8;  // card top pad + header + gap
-    y += 2 * kRowH + 12;
-    y += kCardGap;
-    y += 14 + 20 + 8;
-    y += 2 * kRowH + 20 + 12;  // 2 rows + note line + bottom pad
-    y += kCardGap;
-    y += 20;  // status line
-    y += 12;
     y += kButtonH;
-    y += 16;
+    y += kWindowMargin;
     return y;
 }
 
@@ -178,73 +218,106 @@ OptionsWindow::Layout OptionsWindow::layout() const
 
     const int card_l = kWindowMargin;
     const int card_r = kLogicalWidth - kWindowMargin;
+    const int left_r = card_l + kLeftColumnW;
+    const int right_l = left_r + kOptColumnGap;
+    const int right_r = card_r;
     const int inner_l = card_l + kOptCardPad;
     const int inner_r = card_r - kOptCardPad;
+    const int left_inner_l = card_l + kOptCardPad;
+    const int left_inner_r = left_r - kOptCardPad;
+    const int right_inner_l = right_l + kOptCardPad;
+    const int right_inner_r = right_r - kOptCardPad;
+    const int content_top = kOptTitleStripH + kWindowMargin;
 
-    int y = kOptTitleStripH + 12;
-    // Associate card.
-    const int assoc_top = y;
-    lay.assoc_header = logical_rect(dpi_, inner_l, assoc_top + 14, inner_r, assoc_top + 34);
-    y = assoc_top + 14 + 20 + 8;
+    // Left column: associate card.
+    const int assoc_top = content_top;
+    lay.assoc_header = logical_rect(dpi_, left_inner_l, assoc_top + kOptCardPad,
+                                    left_inner_r, assoc_top + kOptCardPad + 20);
+    int grid_y = assoc_top + kOptCardPad + 20 + 8;
     const int cols = 3;
     lay.assoc_cols = cols;
     const int col_gap = 8;
-    const int col_w = (inner_r - inner_l - (cols - 1) * col_gap) / cols;
+    const int col_w = (left_inner_r - left_inner_l - (cols - 1) * col_gap) / cols;
     const int rows = state_.extensions.empty()
                          ? 1
                          : (static_cast<int>(state_.extensions.size()) + cols - 1) / cols;
     if (state_.extensions.empty())
-        lay.assoc_empty = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+        lay.assoc_empty =
+            logical_rect(dpi_, left_inner_l, grid_y, left_inner_r, grid_y + kRowH);
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
             const int idx = r * cols + c;
             if (idx >= static_cast<int>(state_.extensions.size()))
                 break;
-            const int x = inner_l + c * (col_w + col_gap);
+            const int x = left_inner_l + c * (col_w + col_gap);
             lay.assoc_rows.push_back(
-                logical_rect(dpi_, x, y + r * kRowH, x + col_w, y + r * kRowH + kRowH));
+                logical_rect(dpi_, x, grid_y + r * kRowH, x + col_w, grid_y + r * kRowH + kRowH));
         }
     }
-    y += rows * kRowH;
-    lay.card_assoc = logical_rect(dpi_, card_l, assoc_top, card_r, y + kOptCardPad);
-    y += kOptCardPad + kCardGap;
+    const int assoc_bottom = grid_y + rows * kRowH + kOptCardPad;
+    lay.card_assoc = logical_rect(dpi_, card_l, assoc_top, left_r, assoc_bottom);
 
-    // Interface card.
-    const int iface_top = y;
-    lay.iface_header = logical_rect(dpi_, inner_l, iface_top + 14, inner_r, iface_top + 34);
-    y = iface_top + 14 + 20 + 8;
-    lay.row_desktop = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    // Right column: Interface on top, Shell integration directly below.
+    const int iface_top = content_top;
+    lay.iface_header = logical_rect(dpi_, right_inner_l, iface_top + kOptCardPad,
+                                    right_inner_r, iface_top + kOptCardPad + 20);
+    int y = iface_top + kOptCardPad + 20 + 8;
+    lay.row_desktop = logical_rect(dpi_, right_inner_l, y, right_inner_r, y + kRowH);
     y += kRowH;
-    lay.row_start_menu = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    lay.row_start_menu = logical_rect(dpi_, right_inner_l, y, right_inner_r, y + kRowH);
     y += kRowH;
-    lay.card_iface = logical_rect(dpi_, card_l, iface_top, card_r, y + 12);
-    y += 12 + kCardGap;
+    const int iface_bottom = y + kOptCardPad;
+    lay.card_iface = logical_rect(dpi_, right_l, iface_top, right_r, iface_bottom);
 
-    // Shell integration card.
-    const int shell_top = y;
-    lay.shell_header = logical_rect(dpi_, inner_l, shell_top + 14, inner_r, shell_top + 34);
-    y = shell_top + 14 + 20 + 8;
-    lay.row_integrate = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    const int shell_top = iface_bottom + kCardGap;
+    lay.shell_header = logical_rect(dpi_, right_inner_l, shell_top + kOptCardPad,
+                                    right_inner_r, shell_top + kOptCardPad + 20);
+    y = shell_top + kOptCardPad + 20 + 8;
+    lay.row_integrate = logical_rect(dpi_, right_inner_l, y, right_inner_r, y + kRowH);
     y += kRowH;
-    lay.row_icons = logical_rect(dpi_, inner_l, y, inner_r, y + kRowH);
+    lay.row_icons = logical_rect(dpi_, right_inner_l, y, right_inner_r, y + kRowH);
     y += kRowH;
-    lay.shell_note = logical_rect(dpi_, inner_l + 26, y + 2, inner_r, y + 22);
+    lay.shell_note = logical_rect(dpi_, right_inner_l + 26, y + 2, right_inner_r, y + 22);
     y += 20;
-    lay.card_shell = logical_rect(dpi_, card_l, shell_top, card_r, y + 12);
-    y += 12 + kCardGap;
+    const int shell_bottom = y + kOptCardPad;
+    lay.card_shell = logical_rect(dpi_, right_l, shell_top, right_r, shell_bottom);
 
-    // Status line + button row.
-    lay.status = logical_rect(dpi_, inner_l, y, inner_r, y + 20);
-    y += 20 + 12;
-    lay.content_bottom = y;
+    const int columns_bottom = std::max(assoc_bottom, shell_bottom);
+
+    // Full-width About & credits card below both columns.
+    const int about_top = columns_bottom + kCardGap;
+    lay.about_header = logical_rect(dpi_, inner_l, about_top + kOptCardPad, inner_r,
+                                    about_top + kOptCardPad + 20);
+    int ay = about_top + kOptCardPad + 20 + 8;
+    lay.about_version = logical_rect(dpi_, inner_l, ay, inner_r, ay + kAboutLineH);
+    ay += kAboutLineH;
+    lay.about_author = logical_rect(dpi_, inner_l, ay, inner_r, ay + kAboutLineH);
+    ay += kAboutLineH + 8;
+    const int about_text_px = text_measure(font_button_, kAboutButtonLabel).cx;
+    const int about_logical_text = (about_text_px * 96 + dpi_ - 1) / dpi_;
+    const int about_btn_w = std::max(96, about_logical_text + 24);
+    lay.about_button = logical_rect(dpi_, inner_l, ay, inner_l + about_btn_w, ay + kAboutButtonH);
+    ay += kAboutButtonH + 8;
+    lay.about_credits1 = logical_rect(dpi_, inner_l, ay, inner_r, ay + kAboutLineH);
+    ay += kAboutLineH;
+    lay.about_credits2 = logical_rect(dpi_, inner_l, ay, inner_r, ay + kAboutLineH);
+    ay += kAboutLineH;
+    const int about_bottom = ay + kOptCardPad;
+    lay.card_about = logical_rect(dpi_, card_l, about_top, card_r, about_bottom);
+
+    // Hint line + button row.
+    int sy = about_bottom + kCardGap;
+    lay.status = logical_rect(dpi_, inner_l, sy, inner_r, sy + 20);
+    sy += 20 + kCardGap;
+    lay.content_bottom = sy;
 
     const int apply_text_px = text_measure(font_button_, apply_label()).cx;
     const int cancel_text_px = text_measure(font_button_, L"Cancel").cx;
-    int w_apply = std::max(88, (apply_text_px * 96 + dpi_ - 1) / dpi_ + 32);
-    int w_cancel = std::max(88, (cancel_text_px * 96 + dpi_ - 1) / dpi_ + 32);
-    lay.btn_apply = logical_rect(dpi_, inner_r - w_apply, y, inner_r, y + kButtonH);
-    lay.btn_cancel = logical_rect(dpi_, inner_r - w_apply - 8 - w_cancel, y,
-                                  inner_r - w_apply - 8, y + kButtonH);
+    const int w_apply = std::max(96, (apply_text_px * 96 + dpi_ - 1) / dpi_ + 24);
+    const int w_cancel = std::max(96, (cancel_text_px * 96 + dpi_ - 1) / dpi_ + 24);
+    lay.btn_apply = logical_rect(dpi_, inner_r - w_apply, sy, inner_r, sy + kButtonH);
+    lay.btn_cancel = logical_rect(dpi_, inner_r - w_apply - 8 - w_cancel, sy,
+                                  inner_r - w_apply - 8, sy + kButtonH);
     return lay;
 }
 
@@ -254,6 +327,34 @@ RECT OptionsWindow::checkbox_rect(const RECT& row) const
     const int left = row.left + S(4, dpi_);
     const int top = row.top + (row.bottom - row.top - size) / 2;
     return RECT{left, top, left + size, top + size};
+}
+
+RECT OptionsWindow::toggle_rect(const RECT& row) const
+{
+    const int w = S(kToggleW, dpi_);
+    const int h = S(kToggleH, dpi_);
+    const int right = row.right - S(4, dpi_);
+    const int top = row.top + (row.bottom - row.top - h) / 2;
+    return RECT{right - w, top, right, top + h};
+}
+
+void OptionsWindow::draw_toggle(const RECT& box, bool on, bool enabled, bool hover,
+                                bool pressed)
+{
+    const COLORREF track =
+        !enabled ? theme_.separator
+                 : (on ? (pressed ? theme_.accent_pressed
+                                  : (hover ? theme_.accent_hover : theme_.accent))
+                       : (pressed ? theme_.pressed : (hover ? theme_.cmd_hover : theme_.control)));
+    const COLORREF edge =
+        !enabled ? theme_.separator : (on ? track : theme_.control_border);
+    const int radius = (box.bottom - box.top) / 2;
+    canvas_.boxed(box.left, box.top, box.right, box.bottom, radius, track, edge);
+    const int knob = std::max<int>(1, (box.bottom - box.top) - S(4, dpi_));
+    const int top = box.top + S(2, dpi_);
+    const int left = on ? box.right - S(2, dpi_) - knob : box.left + S(2, dpi_);
+    const COLORREF knob_fill = enabled ? theme_.card : theme_.text_disabled;
+    canvas_.boxed(left, top, left + knob, top + knob, knob / 2, knob_fill, knob_fill);
 }
 
 void OptionsWindow::draw_checkbox(const RECT& box, bool checked, bool enabled)
@@ -417,11 +518,25 @@ void OptionsWindow::close_dialog()
         DestroyWindow(hwnd_);
 }
 
+void OptionsWindow::open_link()
+{
+    std::wstring error;
+    const bool ok = open_url_seam_ ? open_url_seam_(kRepoUrl, error)
+                                   : open_external_url(kRepoUrl, error);
+    if (!ok) {
+        status_text_ = error.empty() ? L"Could not open the link." : error;
+        status_is_error_ = true;
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
 void OptionsWindow::apply_changes()
 {
     if (applying_)
         return;
     applying_ = true;
+    const unsigned generation = ++apply_generation_;
     status_text_ = L"Applying\u2026";
     status_is_error_ = false;
     if (hwnd_)
@@ -434,7 +549,7 @@ void OptionsWindow::apply_changes()
         worker_error_.clear();
         worker_note_.clear();
         worker_ok_ = lc::shellcfg::apply_state(state_, exe, worker_error_, worker_note_);
-        finish_apply();
+        finish_apply(generation);
         return;
     }
     if (apply_thread_.joinable())
@@ -445,20 +560,24 @@ void OptionsWindow::apply_changes()
     // Association hashing/registry writes and (when needed) sparse-package
     // registration run off the UI thread; the dialog stays responsive and
     // settles on kMsgApplyDone.
-    apply_thread_ = std::thread([this, snapshot, exe_path, hwnd]() {
+    apply_thread_ = std::thread([this, snapshot, exe_path, hwnd, generation]() {
         std::wstring error;
         std::wstring note;
         const bool ok = lc::shellcfg::apply_state(snapshot, exe_path, error, note);
+        if (generation != apply_generation_)
+            return; // stale completion from a superseded apply
         worker_ok_ = ok;
         worker_error_ = std::move(error);
         worker_note_ = std::move(note);
         if (hwnd && IsWindow(hwnd))
-            PostMessageW(hwnd, kMsgApplyDone, 0, 0);
+            PostMessageW(hwnd, kMsgApplyDone, generation, 0);
     });
 }
 
-void OptionsWindow::finish_apply()
+void OptionsWindow::finish_apply(unsigned generation)
 {
+    if (generation != apply_generation_)
+        return; // stale completion: ignore
     if (apply_thread_.joinable())
         apply_thread_.join();
     applying_ = false;
@@ -576,7 +695,7 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
         InvalidateRect(hwnd_, nullptr, FALSE);
         return 0;
     case kMsgApplyDone:
-        finish_apply();
+        finish_apply(static_cast<unsigned>(wparam));
         return 0;
     case WM_LBUTTONDOWN: {
         if (applying_)
@@ -588,10 +707,12 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
             return 0;
         }
         if (pt_in(lay.btn_cancel, pt)) {
+            focus_ = 2;
             close_dialog();
             return 0;
         }
         if (pt_in(lay.btn_apply, pt)) {
+            focus_ = 3;
             if (applied_) {
                 close_dialog();
             } else {
@@ -614,6 +735,10 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
             state_.shell_integrate = !state_.shell_integrate;
         } else if (state_.shell_available && pt_in(lay.row_icons, pt)) {
             state_.shell_icons = !state_.shell_icons;
+        } else if (pt_in(lay.about_button, pt)) {
+            focus_ = 1;
+            open_link();
+            return 0;
         } else {
             return 0;
         }
@@ -624,6 +749,27 @@ LRESULT OptionsWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam
         if (wparam == VK_ESCAPE) {
             if (!applying_)
                 close_dialog();
+            return 0;
+        }
+        if (wparam == VK_TAB) {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const int dir = shift ? -1 : 1;
+            focus_ = focus_ == 0 ? (shift ? 3 : 1) : ((focus_ - 1 + dir + 3) % 3) + 1;
+            if (hwnd_)
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            return 0;
+        }
+        if ((wparam == VK_RETURN || wparam == VK_SPACE) && !applying_ && focus_) {
+            if (focus_ == 1) {
+                open_link();
+            } else if (focus_ == 2) {
+                close_dialog();
+            } else if (focus_ == 3) {
+                if (applied_)
+                    close_dialog();
+                else
+                    apply_changes();
+            }
             return 0;
         }
         break;
@@ -705,14 +851,19 @@ void OptionsWindow::paint(HDC target)
         canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_card, th.card, th.card_border);
     };
     auto checkbox_row = [&](const RECT& r, const wchar_t* label, bool checked, bool enabled) {
-        const bool hover = enabled && pt_in(r, cursor);
-        if (hover)
-            canvas_.round_fill(r.left, r.top + S(2, dpi_), r.right, r.bottom - S(2, dpi_),
-                               radius_ctrl, th.cmd_hover);
         const RECT box = checkbox_rect(r);
         draw_checkbox(box, checked, enabled);
         const RECT text_rect{r.left + S(32, dpi_), r.top, r.right - S(8, dpi_), r.bottom};
         canvas_.text(font_label_, label, text_rect, DT_LEFT | DT_VCENTER,
+                     enabled ? th.text : th.text_disabled);
+    };
+    auto toggle_row = [&](const RECT& r, const wchar_t* label, bool on, bool enabled) {
+        const RECT box = toggle_rect(r);
+        const bool hover = enabled && pt_in(box, cursor);
+        const bool pressed = hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+        draw_toggle(box, on, enabled, hover, pressed);
+        const RECT text_rect{r.left + S(4, dpi_), r.top, box.left - S(12, dpi_), r.bottom};
+        canvas_.text(font_label_, label, text_rect, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                      enabled ? th.text : th.text_disabled);
     };
 
@@ -733,22 +884,59 @@ void OptionsWindow::paint(HDC target)
     // Interface card.
     card(lay.card_iface);
     canvas_.text(font_section_, L"Interface", lay.iface_header, DT_LEFT | DT_VCENTER, th.text);
-    checkbox_row(lay.row_desktop, L"Desktop shortcut", state_.desktop_shortcut, true);
-    checkbox_row(lay.row_start_menu, L"Start menu shortcut", state_.start_menu_shortcut,
-                 true);
+    toggle_row(lay.row_desktop, L"Desktop shortcut", state_.desktop_shortcut, true);
+    toggle_row(lay.row_start_menu, L"Start menu shortcut", state_.start_menu_shortcut, true);
 
     // Shell integration card.
     card(lay.card_shell);
     canvas_.text(font_section_, L"Shell integration", lay.shell_header, DT_LEFT | DT_VCENTER,
                  th.text);
     const bool shell_enabled = state_.shell_available;
-    checkbox_row(lay.row_integrate, L"Integrate with Explorer", state_.shell_integrate,
-                 shell_enabled);
-    checkbox_row(lay.row_icons, L"Icons in Explorer menu", state_.shell_icons, shell_enabled);
+    toggle_row(lay.row_integrate, L"Integrate with Explorer", state_.shell_integrate,
+               shell_enabled);
+    toggle_row(lay.row_icons, L"Icons in Explorer menu", state_.shell_icons, shell_enabled);
     if (!state_.shell_available) {
         canvas_.text(font_small_, L"Installed build required for Explorer menu",
                      lay.shell_note, DT_LEFT | DT_VCENTER, th.warn);
     }
+
+    // About & credits card.
+    card(lay.card_about);
+    canvas_.text(font_section_, L"About & credits", lay.about_header, DT_LEFT | DT_VCENTER,
+                 th.text);
+    canvas_.text(font_label_,
+                 (std::wstring(L"LightCompressor ") + LIGHTCOMPRESSOR_VERSION_WIDE).c_str(),
+                 lay.about_version, DT_LEFT | DT_VCENTER, th.text);
+    canvas_.text(font_small_, L"Created by Daniel Khadour \u00B7 MIT License", lay.about_author,
+                 DT_LEFT | DT_VCENTER, th.text2);
+    {
+        const bool enabled = !applying_;
+        const bool hover = enabled && pt_in(lay.about_button, cursor);
+        const bool pressed =
+            hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+        const bool focused = focus_ == 1;
+        const int focus_pad = S(2, dpi_);
+        const int focus_w = std::max(1, S(2, dpi_));
+        if (focused) {
+            canvas_.ring(lay.about_button.left - focus_pad, lay.about_button.top - focus_pad,
+                         lay.about_button.right + focus_pad, lay.about_button.bottom + focus_pad,
+                         radius_ctrl + focus_pad, focus_w, th.accent, th.accent);
+        }
+        const COLORREF fill =
+            !enabled ? th.card : pressed ? th.pressed : (hover ? th.cmd_hover : th.control);
+        canvas_.boxed(lay.about_button.left, lay.about_button.top, lay.about_button.right,
+                      lay.about_button.bottom, radius_ctrl, fill,
+                      enabled ? th.control_border : th.separator);
+        canvas_.text(font_button_, kAboutButtonLabel, lay.about_button,
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                     enabled ? th.text : th.text_disabled);
+    }
+    canvas_.text(font_small_,
+                 L"Third-party: zstd (BSD), LZMA SDK (public domain), xxHash (BSD-2), zlib,",
+                 lay.about_credits1, DT_LEFT | DT_VCENTER, th.text2);
+    canvas_.text(font_small_,
+                 L"brotli, bzip2, LZ4, libdeflate, fast-lzma2; UnRAR (freeware).",
+                 lay.about_credits2, DT_LEFT | DT_VCENTER, th.text2);
 
     // Status line: accent semibold, bad on error; ellipsized to the content width.
     {
@@ -773,21 +961,31 @@ void OptionsWindow::paint(HDC target)
     }
 
     // Buttons.
-    auto neutral_button = [&](const RECT& r) {
+    const int focus_pad = S(2, dpi_);
+    const int focus_w = std::max(1, S(2, dpi_));
+    auto focus_outline = [&](const RECT& r, bool focused) {
+        if (focused)
+            canvas_.ring(r.left - focus_pad, r.top - focus_pad, r.right + focus_pad,
+                         r.bottom + focus_pad, radius_ctrl + focus_pad, focus_w, th.accent,
+                         th.accent);
+    };
+    auto neutral_button = [&](const RECT& r, bool focused) {
         const bool hover = pt_in(r, cursor);
         const bool pressed = hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
         const COLORREF fill = pressed ? th.pressed : (hover ? th.cmd_hover : th.control);
+        focus_outline(r, focused);
         canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill, th.control_border);
     };
-    auto accent_button = [&](const RECT& r) {
+    auto accent_button = [&](const RECT& r, bool focused) {
         const bool hover = pt_in(r, cursor);
         const bool pressed = hover && (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
         const COLORREF fill = pressed ? th.accent_pressed : (hover ? th.accent_hover : th.accent);
+        focus_outline(r, focused);
         canvas_.boxed(r.left, r.top, r.right, r.bottom, radius_ctrl, fill, fill);
     };
-    neutral_button(lay.btn_cancel);
+    neutral_button(lay.btn_cancel, focus_ == 2);
     canvas_.text(font_button_, L"Cancel", lay.btn_cancel, DT_CENTER | DT_VCENTER, th.text);
-    accent_button(lay.btn_apply);
+    accent_button(lay.btn_apply, focus_ == 3);
     canvas_.text(font_button_, apply_label(), lay.btn_apply,
                  DT_CENTER | DT_VCENTER, th.on_accent);
 
@@ -798,7 +996,7 @@ void OptionsWindow::paint(HDC target)
 
 } // namespace
 
-bool show_options_dialog(HWND owner)
+bool show_options_dialog(HWND owner, bool focus_about)
 {
     if (!ensure_com())
         return false;
@@ -808,5 +1006,7 @@ bool show_options_dialog(HWND owner)
     OptionsWindow dialog;
     if (!dialog.create(instance, owner))
         return false;
+    if (focus_about)
+        dialog.focus_about();
     return dialog.run_modal_loop();
 }

@@ -113,12 +113,54 @@ struct Options {
 Options g_opt;
 bool g_elevated = false;
 
+bool reg_get_string(HKEY root, const wchar_t* subkey, const wchar_t* name, std::wstring& out);
+std::wstring lower_ws(const std::wstring& s);
+
 InstallChoices default_choices()
 {
     InstallChoices c;
     for (size_t i = 0; i < kAssocCount; ++i)
         c.assocs[i] = true;
     return c;
+}
+
+bool any_assoc(const InstallChoices& c)
+{
+    for (bool b : c.assocs)
+        if (b)
+            return true;
+    return false;
+}
+
+bool all_assoc(const InstallChoices& c)
+{
+    for (bool b : c.assocs)
+        if (!b)
+            return false;
+    return true;
+}
+
+void set_all_assoc(InstallChoices& c, bool on)
+{
+    for (size_t i = 0; i < c.assocs.size(); ++i)
+        c.assocs[i] = on;
+}
+
+// Update: preserve the association selection of the existing install (written
+// as PendingAssocs by the previous setup) instead of re-claiming formats the
+// user turned off. Fresh installs keep the default (all ON).
+void preserve_existing_associations(InstallChoices& c)
+{
+    std::wstring pending;
+    if (!reg_get_string(HKEY_LOCAL_MACHINE, kShellSettingsKey, L"PendingAssocs", pending))
+        return;
+    std::fill(c.assocs.begin(), c.assocs.end(), false);
+    const std::wstring needle = L"," + lower_ws(pending) + L",";
+    for (size_t i = 0; i < kAssocCount; ++i) {
+        const std::wstring ext = lower_ws(kAssocExts[i].ext);
+        if (needle.find(L"," + ext + L",") != std::wstring::npos)
+            c.assocs[i] = true;
+    }
 }
 
 InstallChoices choices_from_options(const Options& o)
@@ -973,14 +1015,11 @@ struct UiState {
     std::wstring os_text;
     std::wstring payload_text;
     // Hit rects (populated during paint).
-    std::vector<RECT> assoc_rects;
-    std::vector<bool> hover_assocs;
-    RECT rc_toggle{}, rc_desktop{}, rc_startmenu{}, rc_launch{}, rc_shell_master{}, rc_shell_cascade{},
-        rc_shell_icons{}, rc_remove_data{}, rc_primary{}, rc_secondary{}, rc_status{}, rc_assoc_card{},
-        rc_shell_card{};
-    bool hover_primary = false, hover_secondary = false, hover_toggle = false, hover_remove_data = false,
-         hover_desktop = false, hover_startmenu = false, hover_shell_master = false,
-         hover_shell_cascade = false, hover_shell_icons = false, hover_launch = false;
+    RECT rc_assoc{}, rc_desktop{}, rc_startmenu{}, rc_launch{}, rc_remove_data{}, rc_primary{},
+        rc_secondary{}, rc_status{};
+    bool hover_primary = false, hover_secondary = false, hover_remove_data = false,
+         hover_desktop = false, hover_startmenu = false, hover_assoc = false,
+         hover_launch = false;
 
     int s(int v) const { return MulDiv(v, dpi, 96); }
 };
@@ -1022,10 +1061,7 @@ void paint_setup(UiState& st)
     // Stage-specific rects are repopulated below; clear the ones a stage may
     // not set so hover/hit-testing never sees stale geometry.
     st.rc_secondary = {};
-    st.rc_toggle = {};
     st.rc_status = {};
-    if (st.hover_assocs.size() != kAssocCount)
-        st.hover_assocs.assign(kAssocCount, false);
 
     const int pad = st.s(24);
     const int left = pad, right = w - pad;
@@ -1045,7 +1081,6 @@ void paint_setup(UiState& st)
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX, st.theme.text2);
 
     int y = pad + st.s(68);
-    st.assoc_rects.assign(kAssocCount, RECT{});
 
     auto checkbox = [&](RECT r, const std::wstring& label, bool checked, bool enabled, bool hover) {
         if (hover && enabled)
@@ -1180,32 +1215,22 @@ void paint_setup(UiState& st)
            st.theme.text);
     y += st.s(44);
 
-    // Associate LightCompressor with <ext>: section label + Toggle all, then
-    // a card holding the checkbox grid.
-    c.text(st.fonts.section, L"ASSOCIATE LIGHTCOMPRESSOR WITH",
-           RECT{left, y, right - st.s(126), y + st.s(16)},
+    // Associations: single checkbox (default ON). Per-format toggles and
+    // Explorer integration live in the app's Options dialog.
+    c.text(st.fonts.section, L"ASSOCIATIONS", RECT{left, y, right, y + st.s(16)},
            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, st.theme.text2);
-    st.rc_toggle = RECT{right - st.s(118), y - st.s(4), right, y + st.s(20)};
-    button(st.rc_toggle, L"Toggle all", false, false, st.hover_toggle, true);
-    y += st.s(28);
+    y += st.s(20);
     {
-        const int cols = 5;
         const int cpad = st.s(12);
-        const int gap = st.s(8);
-        const int col_w = (right - left - 2 * cpad - (cols - 1) * gap) / cols;
         const int row_h = st.s(26);
-        const int rows = static_cast<int>((kAssocCount + cols - 1) / cols);
         const int card_top = y;
-        const int card_bottom = card_top + 2 * cpad + rows * row_h;
+        const int card_bottom = card_top + 2 * cpad + row_h;
         c.boxed(left, card_top, right, card_bottom, st.s(8), st.theme.card, st.theme.border);
-        st.rc_assoc_card = RECT{left, card_top, right, card_bottom};
-        for (size_t i = 0; i < kAssocCount; ++i) {
-            const int cx = left + cpad + static_cast<int>(i % cols) * (col_w + gap);
-            const int cy = card_top + cpad + static_cast<int>(i / cols) * row_h;
-            RECT cell{cx, cy, cx + col_w, cy + row_h};
-            st.assoc_rects[i] = cell;
-            checkbox(cell, kAssocExts[i].label, st.choices.assocs[i], true, st.hover_assocs[i]);
-        }
+        const int inner_l = left + cpad, inner_r = right - cpad;
+        const int ry = card_top + cpad;
+        st.rc_assoc = RECT{inner_l, ry, inner_r, ry + row_h};
+        checkbox(st.rc_assoc, L"Associate supported archive files with LightCompressor",
+                 all_assoc(st.choices), true, st.hover_assoc);
         y = card_bottom + st.s(12);
     }
 
@@ -1217,45 +1242,21 @@ void paint_setup(UiState& st)
         const int cpad = st.s(12);
         const int pitch = st.s(28);
         const int card_top = y;
-        const int card_bottom = card_top + 2 * cpad + 2 * pitch + st.s(26);
+        const int card_bottom = card_top + 2 * cpad + 3 * pitch;
         c.boxed(left, card_top, right, card_bottom, st.s(8), st.theme.card, st.theme.border);
         const int inner_l = left + cpad, inner_r = right - cpad;
         int ry = card_top + cpad;
         st.rc_desktop = RECT{inner_l, ry, inner_r, ry + st.s(26)};
-        checkbox(st.rc_desktop, L"Add LightCompressor to Desktop", st.choices.desktop, true,
+        checkbox(st.rc_desktop, L"Desktop shortcut", st.choices.desktop, true,
                  st.hover_desktop);
         ry += pitch;
         st.rc_startmenu = RECT{inner_l, ry, inner_r, ry + st.s(26)};
-        checkbox(st.rc_startmenu, L"Add LightCompressor to Start Menu (program group)",
-                 st.choices.start_menu, true, st.hover_startmenu);
+        checkbox(st.rc_startmenu, L"Start Menu shortcut", st.choices.start_menu, true,
+                 st.hover_startmenu);
         ry += pitch;
         st.rc_launch = RECT{inner_l, ry, inner_r, ry + st.s(26)};
         checkbox(st.rc_launch, L"Launch LightCompressor after installing", st.choices.launch, true,
                  st.hover_launch);
-        y = card_bottom + st.s(12);
-    }
-
-    // Shell integration card: master row + indented icons sub-row.
-    // The context menu is cascade-only (no toggle row).
-    c.text(st.fonts.section, L"SHELL INTEGRATION", RECT{left, y, right, y + st.s(16)},
-           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, st.theme.text2);
-    y += st.s(20);
-    {
-        const int cpad = st.s(12);
-        const int pitch = st.s(28);
-        const int card_top = y;
-        const int card_bottom = card_top + 2 * cpad + pitch + st.s(26);
-        c.boxed(left, card_top, right, card_bottom, st.s(8), st.theme.card, st.theme.border);
-        st.rc_shell_card = RECT{left, card_top, right, card_bottom};
-        const int inner_l = left + cpad, inner_r = right - cpad;
-        int ry = card_top + cpad;
-        st.rc_shell_master = RECT{inner_l, ry, inner_r, ry + st.s(26)};
-        checkbox(st.rc_shell_master, L"Integrate LightCompressor into shell",
-                 st.choices.shell_integrate, true, st.hover_shell_master);
-        ry += pitch;
-        st.rc_shell_icons = RECT{inner_l + st.s(24), ry, inner_r, ry + st.s(26)};
-        checkbox(st.rc_shell_icons, L"Icons in context menus", st.choices.shell_icons,
-                 st.choices.shell_integrate, st.hover_shell_icons);
         y = card_bottom + st.s(12);
     }
 
@@ -1296,24 +1297,20 @@ std::wstring choices_to_args(const UiState& st)
         add(L"--no-startmenu");
     if (!st.choices.launch)
         add(L"--no-launch");
-    if (!st.choices.shell_integrate)
-        add(L"--no-shell");
-    else {
-        if (!st.choices.shell_cascade)
-            add(L"--no-cascade");
-        if (!st.choices.shell_icons)
-            add(L"--no-icons");
+    if (!any_assoc(st.choices)) {
+        add(L"--no-associations");
+    } else if (!all_assoc(st.choices)) {
+        std::wstring list;
+        for (size_t i = 0; i < kAssocCount; ++i) {
+            if (!st.choices.assocs[i])
+                continue;
+            if (!list.empty())
+                list += L',';
+            list += kAssocExts[i].label;
+        }
+        add(L"--assocs");
+        args += L" \"" + list + L"\"";
     }
-    std::wstring list;
-    for (size_t i = 0; i < kAssocCount; ++i) {
-        if (!st.choices.assocs[i])
-            continue;
-        if (!list.empty())
-            list += L',';
-        list += kAssocExts[i].label;
-    }
-    add(L"--assocs");
-    args += L" \"" + list + L"\"";
     if (!g_opt.dir_override.empty())
         args += L" --dir \"" + g_opt.dir_override + L"\"";
     return args;
@@ -1420,20 +1417,11 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         };
         clear_hover(st->rc_primary, st->hover_primary);
         clear_hover(st->rc_secondary, st->hover_secondary);
-        clear_hover(st->rc_toggle, st->hover_toggle);
         clear_hover(st->rc_remove_data, st->hover_remove_data);
         clear_hover(st->rc_desktop, st->hover_desktop);
         clear_hover(st->rc_startmenu, st->hover_startmenu);
-        clear_hover(st->rc_shell_master, st->hover_shell_master);
-        clear_hover(st->rc_shell_cascade, st->hover_shell_cascade);
-        clear_hover(st->rc_shell_icons, st->hover_shell_icons);
+        clear_hover(st->rc_assoc, st->hover_assoc);
         clear_hover(st->rc_launch, st->hover_launch);
-        for (size_t i = 0; i < st->hover_assocs.size() && i < st->assoc_rects.size(); ++i) {
-            if (st->hover_assocs[i]) {
-                st->hover_assocs[i] = false;
-                invalidate_rect(hwnd, st->assoc_rects[i]);
-            }
-        }
         return 0;
     }
     case WM_MOUSEMOVE: {
@@ -1454,24 +1442,11 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         };
         update_hover(st->rc_primary, st->hover_primary);
         update_hover(st->rc_secondary, st->hover_secondary);
-        update_hover(st->rc_toggle, st->hover_toggle);
         update_hover(st->rc_remove_data, st->hover_remove_data);
         update_hover(st->rc_desktop, st->hover_desktop);
         update_hover(st->rc_startmenu, st->hover_startmenu);
-        update_hover(st->rc_shell_master, st->hover_shell_master);
-        update_hover(st->rc_shell_cascade, st->hover_shell_cascade);
-        update_hover(st->rc_shell_icons, st->hover_shell_icons);
+        update_hover(st->rc_assoc, st->hover_assoc);
         update_hover(st->rc_launch, st->hover_launch);
-        if (st->hover_assocs.size() != kAssocCount)
-            st->hover_assocs.assign(kAssocCount, false);
-        for (size_t i = 0; i < kAssocCount && i < st->assoc_rects.size(); ++i) {
-            const bool now = in(st->assoc_rects[i]);
-            const bool was = st->hover_assocs[i]; // vector<bool> proxy-safe copy
-            if (now != was) {
-                st->hover_assocs[i] = now;
-                invalidate_rect(hwnd, st->assoc_rects[i]);
-            }
-        }
         return 0;
     }
     case WM_LBUTTONDOWN: {
@@ -1503,43 +1478,14 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 return 0;
             }
         } else {
-            bool any = false;
-            for (size_t i = 0; i < kAssocCount && i < st->assoc_rects.size(); ++i) {
-                bool value = st->choices.assocs[i]; // vector<bool> proxy-safe copy
-                if (toggle(st->assoc_rects[i], value)) {
-                    st->choices.assocs[i] = value;
-                    any = true;
-                }
-            }
-            if (any)
-                return 0;
-            if (in(st->rc_toggle)) {
-                bool all_on = true;
-                for (bool b : st->choices.assocs)
-                    all_on = all_on && b;
-                for (size_t i = 0; i < st->choices.assocs.size(); ++i)
-                    st->choices.assocs[i] = !all_on;
-                invalidate_rect(hwnd, st->rc_assoc_card);
+            if (in(st->rc_assoc)) {
+                set_all_assoc(st->choices, !all_assoc(st->choices));
+                invalidate_rect(hwnd, st->rc_assoc);
                 return 0;
             }
             if (toggle(st->rc_desktop, st->choices.desktop))
                 return 0;
             if (toggle(st->rc_startmenu, st->choices.start_menu))
-                return 0;
-            if (toggle(st->rc_shell_master, st->choices.shell_integrate)) {
-                if (!st->choices.shell_integrate) {
-                    // cascade/icons stay remembered but disabled in paint.
-                } else {
-                    st->choices.shell_cascade = true;
-                    st->choices.shell_icons = true;
-                }
-                // Sub-rows change enabled look too: repaint the whole card.
-                invalidate_rect(hwnd, st->rc_shell_card);
-                return 0;
-            }
-            if (st->choices.shell_integrate && toggle(st->rc_shell_cascade, st->choices.shell_cascade))
-                return 0;
-            if (st->choices.shell_integrate && toggle(st->rc_shell_icons, st->choices.shell_icons))
                 return 0;
             if (toggle(st->rc_launch, st->choices.launch))
                 return 0;
@@ -1718,7 +1664,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (st->dpi < 96)
         st->dpi = 96;
     st->fonts = make_ui_fonts(st->dpi, 100);
-    st->hover_assocs.assign(kAssocCount, false);
     st->icon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(101), IMAGE_ICON, st->s(44),
                                              st->s(44), LR_DEFAULTCOLOR));
     st->install_dir = g_opt.dir_override.empty() ? default_install_dir() : g_opt.dir_override;
@@ -1732,8 +1677,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                                   L" KB)")
                                : L"Setup payload missing";
     }
-    if (st->mode == UiState::Mode::Install)
+    if (st->mode == UiState::Mode::Install) {
         st->installed_before = file_exists(join_ws(st->install_dir, L"LightCompressor.exe"));
+        if (st->installed_before && !g_opt.no_associations && !g_opt.has_assocs_override)
+            preserve_existing_associations(st->choices);
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -1749,7 +1697,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     RegisterClassExW(&wc);
 
     const int cw = st->s(620);
-    const int ch = st->s(st->mode == UiState::Mode::Install ? 800 : 320);
+    const int ch = st->s(st->mode == UiState::Mode::Install ? 640 : 320);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cwchar>
 #include <cwctype>
 #include <deque>
@@ -413,7 +414,8 @@ void save_config_atomic(const std::wstring& profile_text, bool use_zip,
                           const std::wstring& columns_w = L"",
                           const std::wstring& columns_vis = L"",
                           int split_left = 0,
-                          const std::wstring& columns_order = L"")
+                          const std::wstring& columns_order = L"",
+                          const lc::placement::WindowPlacement* placement = nullptr)
 {
     const std::wstring dir = config_dir_path();
     if (dir.empty())
@@ -434,6 +436,13 @@ void save_config_atomic(const std::wstring& profile_text, bool use_zip,
         body += L"columns_order=" + columns_order + L"\r\n";
     if (split_left > 0)
         body += L"split_left=" + std::to_wstring(split_left) + L"\r\n";
+    if (placement && placement->position_set) {
+        body += L"window_x=" + std::to_wstring(placement->x) +
+                L"\r\nwindow_y=" + std::to_wstring(placement->y) +
+                L"\r\nwindow_w=" + std::to_wstring(placement->w) +
+                L"\r\nwindow_h=" + std::to_wstring(placement->h) +
+                L"\r\nwindow_maximized=" + (placement->maximized ? L"1" : L"0") + L"\r\n";
+    }
     HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
@@ -785,14 +794,49 @@ bool MainWindow::create(HINSTANCE instance)
     // window rect (the title strip is painted in-client).
     DWORD style = WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
                   WS_SYSMENU;
-    int width = S(kLogicalWidth, dpi_);
-    int height = S(kLogicalHeight, dpi_);
-    if (width > work_w)
-        width = work_w;
-    if (height > work_h)
-        height = work_h;
-    const int x = work.left + (work_w - width) / 2;
-    const int y = work.top + (work_h - height) / 2;
+    RECT work_now = work;
+    if (window_placement_.position_set) {
+        // Pick the monitor the saved rect belongs to, then resolve the UI DPI
+        // against that monitor's work area.
+        RECT saved{S(window_placement_.x, dpi_), S(window_placement_.y, dpi_),
+                   S(window_placement_.x + window_placement_.w, dpi_),
+                   S(window_placement_.y + window_placement_.h, dpi_)};
+        HMONITOR mon = MonitorFromRect(&saved, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon && GetMonitorInfoW(mon, &mi))
+            work_now = mi.rcWork;
+        const int mw = work_now.right - work_now.left;
+        const int mh = work_now.bottom - work_now.top;
+        const int nd = resolve_ui_dpi(monitor_dpi_, mw, mh, kLogicalWidth, kLogicalHeight);
+        if (nd != dpi_) {
+            dpi_ = nd;
+            rebuild_fonts();
+        }
+    }
+    window_placement_.w = window_placement_.w > 0 ? window_placement_.w : kLogicalWidth;
+    window_placement_.h = window_placement_.h > 0 ? window_placement_.h : kLogicalHeight;
+    const lc::placement::WindowPlacement wp = lc::placement::clamp_window_placement(
+        window_placement_, MulDiv(work_now.left, 96, dpi_), MulDiv(work_now.top, 96, dpi_),
+        MulDiv(work_now.right, 96, dpi_), MulDiv(work_now.bottom, 96, dpi_), 940, 600);
+    int width = S(wp.w, dpi_);
+    int height = S(wp.h, dpi_);
+    const int ww = work_now.right - work_now.left;
+    const int wh = work_now.bottom - work_now.top;
+    if (width > ww)
+        width = ww;
+    if (height > wh)
+        height = wh;
+    int x = S(wp.x, dpi_);
+    int y = S(wp.y, dpi_);
+    x = std::clamp<int>(x, work_now.left, std::max<int>(work_now.left, work_now.right - width));
+    y = std::clamp<int>(y, work_now.top, std::max<int>(work_now.top, work_now.bottom - height));
+    if (!window_placement_.position_set) {
+        window_placement_.x = wp.x;
+        window_placement_.y = wp.y;
+        window_placement_.w = wp.w;
+        window_placement_.h = wp.h;
+    }
 
     const std::wstring title = std::wstring(L"LightCompressor v") +
                                LIGHTCOMPRESSOR_VERSION_WIDE + lc_title_suffix();
@@ -811,8 +855,62 @@ bool MainWindow::create(HINSTANCE instance)
         SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(wc.hIconSm));
     if (wc.hIcon)
         SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(wc.hIcon));
-    sync_ui_scale(nullptr, true);
+    sync_ui_scale(nullptr, false);
+    if (window_placement_.position_set)
+        restore_window_placement();
+    update_window_placement();
     return true;
+}
+
+void MainWindow::restore_window_placement()
+{
+    if (!hwnd_ || !window_placement_.position_set)
+        return;
+    const RECT work = work_area_for_window(hwnd_);
+    const lc::placement::WindowPlacement wp = lc::placement::clamp_window_placement(
+        window_placement_, MulDiv(work.left, 96, dpi_), MulDiv(work.top, 96, dpi_),
+        MulDiv(work.right, 96, dpi_), MulDiv(work.bottom, 96, dpi_), 940, 600);
+    int width = S(wp.w, dpi_);
+    int height = S(wp.h, dpi_);
+    const int work_w = work.right - work.left;
+    const int work_h = work.bottom - work.top;
+    if (width > work_w)
+        width = work_w;
+    if (height > work_h)
+        height = work_h;
+    int x = S(wp.x, dpi_);
+    int y = S(wp.y, dpi_);
+    x = std::clamp<int>(x, work.left, std::max<int>(work.left, work.right - width));
+    y = std::clamp<int>(y, work.top, std::max<int>(work.top, work.bottom - height));
+    adjusting_window_ = true;
+    SetWindowPos(hwnd_, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    adjusting_window_ = false;
+}
+
+void MainWindow::update_window_placement()
+{
+    if (!hwnd_)
+        return;
+    if (!IsIconic(hwnd_)) {
+        window_placement_.maximized = IsZoomed(hwnd_) != FALSE;
+        if (!IsZoomed(hwnd_)) {
+            RECT r{};
+            if (GetWindowRect(hwnd_, &r) && r.right > r.left && r.bottom > r.top) {
+                const int dpi = dpi_ > 0 ? dpi_ : 96;
+                const int lx = MulDiv(r.left, 96, dpi);
+                const int ly = MulDiv(r.top, 96, dpi);
+                const int lw = MulDiv(r.right - r.left, 96, dpi);
+                const int lh = MulDiv(r.bottom - r.top, 96, dpi);
+                if (lw >= 320 && lw <= 6000 && lh >= 240 && lh <= 4000) {
+                    window_placement_.x = lx;
+                    window_placement_.y = ly;
+                    window_placement_.w = lw;
+                    window_placement_.h = lh;
+                    window_placement_.position_set = true;
+                }
+            }
+        }
+    }
 }
 
 void MainWindow::sync_ui_scale(const RECT* suggested, bool recenter)
@@ -867,7 +965,11 @@ void MainWindow::show(int cmd_show)
 {
     if (!hwnd_)
         return;
-    ShowWindow(hwnd_, cmd_show);
+    int cmd = cmd_show;
+    if (window_placement_.maximized && cmd != SW_SHOWMINIMIZED && cmd != SW_MINIMIZE &&
+        cmd != SW_SHOWMINNOACTIVE)
+        cmd = SW_SHOWMAXIMIZED;
+    ShowWindow(hwnd_, cmd);
     UpdateWindow(hwnd_);
 }
 
@@ -3044,6 +3146,25 @@ void MainWindow::load_config()
     }
     const int split = static_cast<int>(GetPrivateProfileIntW(L"general", L"split_left", 0, ini.c_str()));
     split_left_ = (split >= 360 && split <= 2000) ? split : 0;
+    window_placement_ = lc::placement::WindowPlacement{};
+    wchar_t wx[32] = {};
+    GetPrivateProfileStringW(L"general", L"window_x", L"", wx, 32, ini.c_str());
+    wchar_t wy[32] = {};
+    GetPrivateProfileStringW(L"general", L"window_y", L"", wy, 32, ini.c_str());
+    wchar_t ww[32] = {};
+    GetPrivateProfileStringW(L"general", L"window_w", L"", ww, 32, ini.c_str());
+    wchar_t wh[32] = {};
+    GetPrivateProfileStringW(L"general", L"window_h", L"", wh, 32, ini.c_str());
+    if (wx[0] && wy[0] && ww[0] && wh[0]) {
+        window_placement_.x = _wtoi(wx);
+        window_placement_.y = _wtoi(wy);
+        window_placement_.w = _wtoi(ww);
+        window_placement_.h = _wtoi(wh);
+        window_placement_.maximized =
+            GetPrivateProfileIntW(L"general", L"window_maximized", 0, ini.c_str()) != 0;
+        if (window_placement_.w > 0 && window_placement_.h > 0)
+            window_placement_.position_set = true;
+    }
     wchar_t cols_order[64] = {};
     GetPrivateProfileStringW(L"general", L"columns_order", L"", cols_order, 64, ini.c_str());
     if (cols_order[0]) {
@@ -3084,7 +3205,7 @@ void MainWindow::save_config() const
         cols_order += std::to_wstring(col_order_[i]);
     }
     save_config_atomic(kProfileNames[profile_index_], use_zip_, output_dir_, cols_w,
-                       cols_vis, split_left_, cols_order);
+                       cols_vis, split_left_, cols_order, &window_placement_);
 }
 
 // ---- Jobs -------------------------------------------------------------------
@@ -3714,12 +3835,7 @@ void MainWindow::show_overflow_menu(POINT pt)
         PostMessageW(hwnd_, WM_CLOSE, 0, 0);
         break;
     case kAbout:
-        MessageBoxW(hwnd_,
-                    L"LightCompressor " LIGHTCOMPRESSOR_VERSION_WIDE
-                    L"\r\nPortable file compression.\r\n"
-                    L"Native .lcp archives (parallel chunks) plus ZIP "
-                    L"compatibility; reads ZIP/TAR/GZ too.",
-                    L"About LightCompressor", MB_OK | MB_ICONINFORMATION);
+        show_options_dialog(hwnd_, true);
         break;
     case kShortcuts:
         MessageBoxW(hwnd_,
@@ -4124,12 +4240,23 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_ERASEBKGND:
         return 1;
-    case WM_SIZE:
+    case WM_SIZE: {
         // Resizable: layout()/paint() recompute from the client rect;
         // repaint synchronously when visible (Light resize rule).
+        const bool was_maximized = window_placement_.maximized;
+        if (!adjusting_window_)
+            update_window_placement();
+        if (wparam == SIZE_MAXIMIZED ||
+            (wparam == SIZE_RESTORED && was_maximized && !window_placement_.maximized))
+            save_config();
         InvalidateRect(hwnd_, nullptr, FALSE);
         if (IsWindowVisible(hwnd_))
             UpdateWindow(hwnd_);
+        return 0;
+    }
+    case WM_EXITSIZEMOVE:
+        update_window_placement();
+        save_config();
         return 0;
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -4179,10 +4306,13 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         sync_ui_scale(nullptr, true);
         return 0;
     case WM_MOVE:
-        if (!adjusting_window_ && last_monitor_) {
-            const HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-            if (monitor && monitor != last_monitor_)
-                sync_ui_scale(nullptr, false);
+        if (!adjusting_window_) {
+            update_window_placement();
+            if (last_monitor_) {
+                const HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+                if (monitor && monitor != last_monitor_)
+                    sync_ui_scale(nullptr, false);
+            }
         }
         return 0;
     case WM_SETFOCUS:
@@ -5125,6 +5255,7 @@ LRESULT MainWindow::handle_message(UINT message, WPARAM wparam, LPARAM lparam)
         }
         return DefWindowProcW(hwnd_, message, wparam, lparam);
     case WM_DESTROY:
+        update_window_placement();
         save_config();
         cancel_requested_ = true;
         if (worker_.joinable())

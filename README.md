@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/screenshots/icon.png" alt="LightCompressor icon" width="96">
+<img src="docs/screenshots/icon-256.png" alt="LightCompressor icon" width="96">
 
 <h1>LightCompressor</h1>
 

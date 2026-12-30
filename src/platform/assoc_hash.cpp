@@ -999,15 +999,30 @@ struct MachineContext {
     bool valid = false;
 };
 
+// Per-process cache of the machine context + the self-check verification.
+// The SID and hash-scheme version are re-read on every call; if either changes
+// the cache is invalidated and the verification runs again. Caching the
+// positive verify result avoids rescanning every FileExts key on each batch.
 bool init_machine_context(MachineContext& ctx)
 {
-    ctx = MachineContext{};
-    ctx.sid = current_user_sid();
-    if (ctx.sid.empty())
+    static bool cache_ready = false;
+    static MachineContext cache;
+
+    const std::wstring sid = current_user_sid();
+    if (sid.empty())
         return false;
-    ctx.version = hash_scheme_version(ctx.sid);
-    if (ctx.version > 1)
+    const DWORD version = hash_scheme_version(sid);
+    if (version > 1)
         return false; // Unknown future scheme: never write a wrong hash.
+    if (cache_ready && cache.valid && cache.sid == sid && cache.version == version) {
+        ctx = cache;
+        return true;
+    }
+    cache_ready = false;
+    cache = MachineContext{};
+    ctx = MachineContext{};
+    ctx.sid = sid;
+    ctx.version = version;
     if (ctx.version >= 1) {
         ctx.machine_id = read_machine_id();
         if (ctx.machine_id.empty())
@@ -1016,7 +1031,25 @@ bool init_machine_context(MachineContext& ctx)
             return false; // Live hashes do not match this implementation.
     }
     ctx.valid = true;
+    cache = ctx;
+    cache_ready = true;
     return true;
+}
+
+// True when the per-user effective default already points at progid (no-op
+// apply). Only per-user keys are consulted: the HKLM/HKCR merged view must
+// still be refreshed by the first-launch seeding write.
+bool user_default_already(const std::wstring& ext, const std::wstring& progid)
+{
+    const std::wstring fe =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + ext;
+    std::wstring current;
+    if (reg_read_sz(HKEY_CURRENT_USER, fe + L"\\UserChoiceLatest\\ProgId", L"ProgId", current) ||
+        reg_read_sz(HKEY_CURRENT_USER, fe + L"\\UserChoiceLatest", L"ProgId", current) ||
+        reg_read_sz(HKEY_CURRENT_USER, fe + L"\\UserChoice", L"ProgId", current) ||
+        reg_read_sz(HKEY_CURRENT_USER, L"Software\\Classes\\" + ext, nullptr, current))
+        return _wcsicmp(current.c_str(), progid.c_str()) == 0;
+    return false;
 }
 
 bool set_default_internal(const wchar_t* ext, const std::wstring& progid,
@@ -1103,6 +1136,10 @@ bool apply_defaults_batch(const std::vector<DefaultRequest>& requests,
     bool any_changed = false;
     for (size_t i = 0; i < requests.size(); ++i) {
         const DefaultRequest& r = requests[i];
+        if (r.enable && ctx.valid && user_default_already(r.ext, r.progid)) {
+            results[i] = true; // effective ProgID already target: no-op write
+            continue;
+        }
         const bool ok = r.enable ? set_default_internal(r.ext.c_str(), r.progid, ctx)
                                  : clear_default_internal(r.ext.c_str(), r.progid);
         results[i] = ok;
