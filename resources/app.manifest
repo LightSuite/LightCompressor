@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- App manifest: asInvoker (core features never need admin) plus the
-     MSIX identity binding matching the sparse identity package
-     (resources/shellext/AppxManifest.xml). -->
+<!-- App manifest: asInvoker (core features never need admin). No <msix>
+     identity here: the shell context menu package identity belongs to the
+     sparse package + lcshellext.dll; the unpackaged exe keeps its own
+     transparent rounded taskbar/window icon instead of the package tile. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity version="0.2.6.0" name="LightCompressor" type="win32"/>
   <!-- Common Controls v6 is required by the native IProgressDialog
@@ -13,10 +14,6 @@
                         publicKeyToken="6595b64144ccf1df" language="*"/>
     </dependentAssembly>
   </dependency>
-  <msix xmlns="urn:schemas-microsoft-com:msix.v1"
-        publisher="CN=Daniel Khadour"
-        packageName="LightCompressor.ShellExtension"
-        applicationId="ShellExtension"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
