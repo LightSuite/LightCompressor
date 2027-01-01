@@ -5,7 +5,7 @@ Living spec; current code and tests are normative where this differs.
 ## Invariants
 
 - One modern path only: sparse identity package + in-proc `IExplorerCommand` DLL (`lcshellext.dll`, launcher only — no codec/core code in Explorer). Never legacy `HKCR\*\shell\<verb>` menus; cascade-only menu, `Cascade` value always 1 and ignored by the DLL.
-- Associations: save previous ProgID per extension, restore on uninstall; effective defaults only via self-checked `src\platform\assoc_hash.*` (refuses unknown schemes; never raw UserChoice). Only extensions the core really opens may be listed, from the single source `src\assoc_support.h` shared by setup, runtime shell settings, the Explorer extension and the browse fallback (`kInstallAssocExts` = 19 read+write formats + read-only `.rar`, `.lzma`, `.iso`; `.001` shell-only). Unsupported `.tz/.z/.lzh/.lz` are never offered. ISO association is a setup choice — the probe reads effective state.
+- Associations: supported registration only via `src\platform\assoc_registry.*` — per-user HKCU Classes default + `OpenWithProgids` value, plus HKCU `Capabilities`/`RegisteredApplications` mirror. Never forge or write hash-protected `UserChoice`/`UserChoiceLatest` keys; older builds' stale keys pointing at our ProgID are deleted only on uncheck/uninstall. Save previous ProgID per extension and restore it on uncheck/uninstall. When Windows keeps another app as the user's effective default, Apply reports it and (interactive) opens Windows Settings > Default apps (`ms-settings:defaultapps?registeredAppUser=LightCompressor`) for confirmation. Only extensions the core really opens may be listed, from the single source `src\assoc_support.h` shared by setup, runtime shell settings, the Explorer extension and the browse fallback (`kInstallAssocExts` = 19 read+write formats + read-only `.rar`, `.lzma`, `.iso`; `.001` shell-only). Unsupported `.tz/.z/.lzh/.lz` are never offered. ISO association is a setup choice - the probe reads effective state.
 
 ## Installer (`src\setup\setup.cpp`)
 
@@ -16,8 +16,8 @@ Living spec; current code and tests are normative where this differs.
 
 ## Runtime Options (per-user, `src\platform\shell_settings.*`)
 
-- HKCU ProgID/capabilities shadow writes, shortcuts via `IShellLinkW`, `Cascade`/`Icons`/`Integrate` under `HKCU\Software\LightCompressor\Shell`; DLL reads HKCU first, then HKLM. Association defaults apply in one `assoc_hash::apply_defaults_batch` pass (one SID/scheme/machine-id/UCL self-check, one `SHChangeNotify`); Options runs `apply_state` on a worker thread with an `Applying…` status so the UI stays responsive, and the sparse package presence probe in the HKCU AppModel package repo skips redundant PowerShell registration on repeated Apply calls.
-- Previous ProgIDs backed up once (merge, never overwrite) to `%APPDATA%\LightCompressor\assoc-backup.ini`, restored on uncheck; HKCU writes cannot remove an HKLM-wide association.
+- HKCU ProgID/capabilities/RegisteredApplications mirror writes, shortcuts via `IShellLinkW`, `Cascade`/`Icons`/`Integrate` under `HKCU\Software\LightCompressor\Shell`; DLL reads HKCU first, then HKLM. Association claims apply in one `assoc_registry::apply_claims` pass with at most one non-blocking `SHChangeNotify` (no `SHCNF_FLUSH`); Options runs `apply_state` on a worker thread with an `Applying…` status and passes `interactive=true` so Windows Default apps opens when confirmation is needed (first-launch pending apply does the same once). The sparse package presence probe in the HKCU AppModel package repo skips redundant PowerShell registration on repeated Apply calls.
+- Previous ProgIDs backed up once (merge, never overwrite) to `%APPDATA%\LightCompressor\assoc-backup.ini`, restored on uncheck; an unchecked format writes an empty HKCU Classes default to shadow the installer's HKLM claim. Setup updates preserve the running user's real claim state (or the pending list if the app never ran its first-launch pass).
 - Sparse register/deregister only behind the Developer Mode check; partial failures return a note, hard registry/shortcut failures return an error.
 
 ## Cascade and CLI contract
@@ -26,4 +26,4 @@ Menu: Open with LightCompressor / Add to archive… / Compress to `"<name>.lcp"`
 
 ## Uninstall (complete reversal)
 
-Deregister sparse package → restore associations → remove ProgID/capabilities/RegisteredApplications, CLSID/Approved entries, shortcuts, installed files + `Uninstall.exe`, HKLM entry. `%APPDATA%` data kept unless `--remove-data`; portable zip stays usable with zero registration.
+Deregister sparse package → restore HKLM/previous associations → remove the user's runtime claims/ProgID/capabilities/RegisteredApplications mirror and stale protected choices pointing at our ProgID → remove ProgID/capabilities/RegisteredApplications, CLSID/Approved entries, shortcuts, installed files + `Uninstall.exe`, HKLM entry. `%APPDATA%` data kept unless `--remove-data`; portable zip stays usable with zero registration.

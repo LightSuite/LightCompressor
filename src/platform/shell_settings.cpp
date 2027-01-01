@@ -19,7 +19,7 @@
 #include "../app_identity.h"
 #include "../app_version.h"
 #include "../assoc_support.h"
-#include "assoc_hash.h"
+#include "assoc_registry.h"
 #include "shell_settings.h"
 
 namespace lc::shellcfg {
@@ -34,11 +34,6 @@ constexpr wchar_t kShellSettingsSubkey[] = L"Software\\LightCompressor\\Shell";
 using lc::assoc::kInstallAssocExts;
 constexpr size_t kAssocCount = lc::assoc::kInstallAssocCount;
 const auto& kAssocExts = kInstallAssocExts;
-
-bool opens_in_lightcompressor(const wchar_t* ext)
-{
-    return lc::assoc::is_supported_ext(ext);
-}
 
 std::wstring join_ws(const std::wstring& a, const std::wstring& b)
 {
@@ -130,13 +125,36 @@ bool reg_set_dword(HKEY root, const wchar_t* subkey, const wchar_t* name, DWORD 
     return r == ERROR_SUCCESS;
 }
 
-void reg_delete_default_value(const wchar_t* subkey)
+bool reg_delete_value_tracked(HKEY root, const wchar_t* subkey, const wchar_t* name)
 {
     HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
-        RegDeleteValueW(key, nullptr);
-        RegCloseKey(key);
-    }
+    if (RegOpenKeyExW(root, subkey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+        return false;
+    const LSTATUS st = RegDeleteValueW(key, name);
+    RegCloseKey(key);
+    return st == ERROR_SUCCESS;
+}
+
+bool classes_default_progid(const wchar_t* ext, std::wstring& out)
+{
+    return reg_get_string(HKEY_CURRENT_USER,
+                          (L"Software\\Classes\\" + std::wstring(ext)).c_str(), nullptr, out);
+}
+
+bool hklm_classes_progid(const wchar_t* ext, std::wstring& out)
+{
+    return reg_get_string(HKEY_LOCAL_MACHINE,
+                          (L"Software\\Classes\\" + std::wstring(ext)).c_str(), nullptr, out);
+}
+
+bool delete_classes_default(HKEY root, const wchar_t* subkey)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+        return false;
+    const LSTATUS st = RegDeleteValueW(key, nullptr);
+    RegCloseKey(key);
+    return st == ERROR_SUCCESS;
 }
 
 // Effective ProgID for an extension: the per-user choice keys win (they are
@@ -240,12 +258,17 @@ struct BackupIni {
 };
 
 bool reg_ensure_string(HKEY root, const wchar_t* subkey, const wchar_t* name,
-                       const std::wstring& value)
+                       const std::wstring& value, bool* changed = nullptr)
 {
+    if (changed)
+        *changed = false;
     std::wstring current;
     if (reg_get_string(root, subkey, name, current) && current == value)
         return true;
-    return reg_set_string(root, subkey, name, value);
+    const bool ok = reg_set_string(root, subkey, name, value);
+    if (ok && changed)
+        *changed = true;
+    return ok;
 }
 
 // Shell settings: HKCU first, HKLM fallback, default true (setup semantics).
@@ -324,8 +347,27 @@ void append_msg(std::wstring& acc, const std::wstring& msg)
 
 // ---------------------------------------------------------- sparse package -
 
+// Stops only the COM surrogate hosting our shell DLL, never explorer.exe, so
+// the sparse package can be re-registered/removed without waiting on dllhost.
+void stop_shell_surrogate()
+{
+    wchar_t cmd[] = L"taskkill.exe /F /FI \"MODULES eq lcshellext.dll\" /IM dllhost.exe";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &si, &pi))
+        return;
+    WaitForSingleObject(pi.hProcess, 8000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 // Best-effort: runs a PowerShell script hidden and waits for it (setup.cpp
-// semantics). Never fatal here; callers turn a bad exit into a note.
+// semantics). On timeout the helper is terminated so Apply never leaves a
+// stuck child and settles with a clear failure code. Never fatal here.
 DWORD run_powershell(const std::wstring& script)
 {
     const std::wstring cmdline =
@@ -340,9 +382,14 @@ DWORD run_powershell(const std::wstring& script)
     if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                         nullptr, &si, &pi))
         return ERROR_FILE_NOT_FOUND;
-    WaitForSingleObject(pi.hProcess, 60000);
     DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
+    if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &code);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+        code = ERROR_TIMEOUT;
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return code;
@@ -395,6 +442,30 @@ bool shell_package_registered_current()
         std::wstring(L"LightCompressor.ShellExtension_") + LIGHTCOMPRESSOR_VERSION_WIDE + L".0_");
 }
 
+// Opens Windows Settings > Default apps for this registered application so
+// the user can confirm protected defaults. Non-blocking; the per-app filter
+// URI falls back to the generic Default apps page.
+bool launch_default_apps_settings()
+{
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const wchar_t* const uris[] = {
+        L"ms-settings:defaultapps?registeredAppUser=LightCompressor",
+        L"ms-settings:defaultapps",
+    };
+    bool ok = false;
+    for (const wchar_t* uri : uris) {
+        const HINSTANCE r =
+            ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(r) > 32) {
+            ok = true;
+            break;
+        }
+    }
+    if (SUCCEEDED(co))
+        CoUninitialize();
+    return ok;
+}
+
 } // namespace
 
 OptionsState read_state(const std::wstring& exe_path)
@@ -404,9 +475,13 @@ OptionsState read_state(const std::wstring& exe_path)
     st.assoc_on.reserve(kAssocCount);
     for (size_t i = 0; i < kAssocCount; ++i) {
         st.extensions.push_back(kAssocExts[i].label);
+        std::wstring claimed;
+        const bool is_claimed = classes_default_progid(kAssocExts[i].ext, claimed) &&
+                                lower_ws(claimed) == lower_ws(kProgId);
         std::wstring progid;
-        st.assoc_on.push_back(effective_progid(kAssocExts[i].ext, progid) &&
-                              lower_ws(progid) == lower_ws(kProgId));
+        const bool is_effective = effective_progid(kAssocExts[i].ext, progid) &&
+                                  lower_ws(progid) == lower_ws(kProgId);
+        st.assoc_on.push_back(is_claimed || is_effective);
     }
     st.desktop_shortcut = file_exists(desktop_lnk());
     st.start_menu_shortcut = file_exists(startmenu_app_lnk());
@@ -418,128 +493,173 @@ OptionsState read_state(const std::wstring& exe_path)
 }
 
 bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::wstring& error,
-                 std::wstring& note)
+                 std::wstring& note, bool interactive)
 {
     error.clear();
     note.clear();
-    // DEV sandbox: never write ProgID associations/defaults, shortcuts or
+    // DEV sandbox: never write ProgID associations/claims, shortcuts or
     // shell settings, and never run the PowerShell package registration.
     if (lc_dev_mode())
         return true;
     const std::wstring exe = exe_path.empty() ? module_path() : exe_path;
     const std::wstring dir = parent_dir(exe);
 
-    // --- Associations (HKCU) ---------------------------------------------
+    // --- Associations (HKCU, supported registration only) -----------------
     const std::wstring ini = backup_ini_path();
     SHCreateDirectoryExW(nullptr, parent_dir(ini).c_str(), nullptr);
     BackupIni backup;
     backup.load(ini);
 
     bool assoc_changed = false;
+    bool changed = false;
     const std::wstring progid_key = std::wstring(L"Software\\Classes\\") + kProgId;
     if (!reg_ensure_string(HKEY_CURRENT_USER, progid_key.c_str(), nullptr,
-                           L"LightCompressor Archive") ||
-        !reg_ensure_string(HKEY_CURRENT_USER, (progid_key + L"\\DefaultIcon").c_str(), nullptr,
-                           L"\"" + exe + L"\",0") ||
-        !reg_ensure_string(HKEY_CURRENT_USER, (progid_key + L"\\shell\\open\\command").c_str(),
-                           nullptr, L"\"" + exe + L"\" \"%1\""))
+                           L"LightCompressor Archive", &changed))
         append_msg(error, L"Could not register the LightCompressor archive type for this user.");
+    assoc_changed = assoc_changed || changed;
+    if (!reg_ensure_string(HKEY_CURRENT_USER, (progid_key + L"\\DefaultIcon").c_str(), nullptr,
+                           L"\"" + exe + L"\",0", &changed))
+        append_msg(error, L"Could not register the LightCompressor archive type for this user.");
+    assoc_changed = assoc_changed || changed;
+    if (!reg_ensure_string(HKEY_CURRENT_USER, (progid_key + L"\\shell\\open\\command").c_str(),
+                           nullptr, L"\"" + exe + L"\" \"%1\"", &changed))
+        append_msg(error, L"Could not register the LightCompressor archive type for this user.");
+    assoc_changed = assoc_changed || changed;
 
-    std::vector<assoc_hash::DefaultRequest> requests;
-    enum class RequestKind { Enable, Disable, Restore };
-    struct RequestTag {
-        RequestKind kind;
+    // Windows Default apps capabilities for the current user (the installer
+    // writes the HKLM copy; this per-user mirror tracks the Options subset).
+    const std::wstring caps_key = L"Software\\LightCompressor\\Capabilities";
+    if (!reg_ensure_string(HKEY_CURRENT_USER, caps_key.c_str(), L"ApplicationName", kAppName,
+                           &changed))
+        append_msg(error, L"Could not register LightCompressor in Windows Default apps.");
+    assoc_changed = assoc_changed || changed;
+    if (!reg_ensure_string(HKEY_CURRENT_USER, caps_key.c_str(), L"ApplicationDescription",
+                           L"LightCompressor - fast file compression and archive extraction",
+                           &changed))
+        append_msg(error, L"Could not register LightCompressor in Windows Default apps.");
+    assoc_changed = assoc_changed || changed;
+    if (!reg_ensure_string(HKEY_CURRENT_USER, caps_key.c_str(), L"ApplicationIcon",
+                           exe + L",0", &changed))
+        append_msg(error, L"Could not register LightCompressor in Windows Default apps.");
+    assoc_changed = assoc_changed || changed;
+    if (!reg_ensure_string(HKEY_CURRENT_USER, L"Software\\RegisteredApplications",
+                           kAppName, L"Software\\LightCompressor\\Capabilities", &changed))
+        append_msg(error, L"Could not register LightCompressor in Windows Default apps.");
+    assoc_changed = assoc_changed || changed;
+
+    std::vector<lc::assocreg::ClaimRequest> claims;
+    enum class ClaimKind { Enable, Disable };
+    struct ClaimTag {
+        ClaimKind kind;
         size_t ext_index;
     };
-    std::vector<RequestTag> tags;
-    auto add_request = [&](const std::wstring& ext, const std::wstring& progid, bool enable,
-                           RequestKind kind, size_t index) {
-        assoc_hash::DefaultRequest req;
-        req.ext = ext;
-        req.progid = progid;
-        req.enable = enable;
-        requests.push_back(std::move(req));
-        tags.push_back(RequestTag{kind, index});
-    };
+    std::vector<ClaimTag> tags;
     for (size_t i = 0; i < kAssocCount; ++i) {
         const bool on = i < state.assoc_on.size() && state.assoc_on[i];
-        const std::wstring ext_key = L"Software\\Classes\\" + std::wstring(kAssocExts[i].ext);
-        const std::wstring backup_key = kAssocExts[i].ext + 1;
+        const std::wstring ext = kAssocExts[i].ext;
+        const std::wstring ext_key = L"Software\\Classes\\" + ext;
+        const std::wstring backup_key = ext.substr(1);
+        const std::wstring fa_key = caps_key + L"\\FileAssociations";
         std::wstring saved;
         const bool saved_present = backup.find(backup_key, saved);
         if (on) {
             // Save the previous ProgID once; never overwrite a saved value.
             if (!saved_present) {
                 std::wstring previous;
-                if (effective_progid(kAssocExts[i].ext, previous) &&
+                if (effective_progid(ext.c_str(), previous) &&
                     lower_ws(previous) == lower_ws(kProgId))
                     previous.clear(); // ours already: "no previous owner recorded"
                 backup.save(backup_key, previous);
             }
-            if (!reg_ensure_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, kProgId))
-                append_msg(error, L"Could not associate ." + std::wstring(kAssocExts[i].label) +
-                                      L" with LightCompressor.");
-            // The Classes value alone does not change the effective default
-            // on Windows 10/11: Explorer follows the hash-protected
-            // UserChoice/UserChoiceLatest key. Collect all default writes and
-            // apply them in ONE batch below (one context/verification pass,
-            // one SHChangeNotify at the end) so selecting all extensions does
-            // not freeze the UI on per-extension shell refreshes.
-            else if (opens_in_lightcompressor(kAssocExts[i].ext))
-                add_request(kAssocExts[i].ext, kProgId, true, RequestKind::Enable, i);
+            claims.push_back(lc::assocreg::ClaimRequest{ext, kProgId, true});
+            tags.push_back(ClaimTag{ClaimKind::Enable, i});
+            if (!reg_ensure_string(HKEY_CURRENT_USER, fa_key.c_str(), ext.c_str(), kProgId,
+                                   &changed))
+                append_msg(error, L"Could not register LightCompressor for ." +
+                                      std::wstring(kAssocExts[i].label) + L".");
+            assoc_changed = assoc_changed || changed;
         } else {
-            // Drop our per-user choice first so the extension falls back,
-            // then restore the saved previous owner when one was recorded.
-            add_request(kAssocExts[i].ext, kProgId, false, RequestKind::Disable, i);
-            if (saved_present && !saved.empty()) {
-                if (!reg_ensure_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, saved))
-                    append_msg(error, L"Could not restore the previous handler for ." +
-                                          std::wstring(kAssocExts[i].label) + L".");
-                else
-                    add_request(kAssocExts[i].ext, saved, true, RequestKind::Restore, i);
-            } else {
-                reg_delete_default_value(ext_key.c_str());
+            claims.push_back(lc::assocreg::ClaimRequest{ext, kProgId, false});
+            tags.push_back(ClaimTag{ClaimKind::Disable, i});
+            // Restore the previous owner only when our claim (or our empty
+            // shadow from a previous uncheck) is the current HKCU value. An
+            // empty value is written only to shadow an installer HKLM claim
+            // for this same ProgID; otherwise the HKCU value is removed.
+            std::wstring current;
+            const bool had = reg_get_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, current);
+            const bool ours = had && (current.empty() || lower_ws(current) == lower_ws(kProgId));
+            if (ours) {
+                if (saved_present && !saved.empty()) {
+                    if (current != saved) {
+                        if (!reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, saved))
+                            append_msg(error, L"Could not restore the previous handler for ." +
+                                                  std::wstring(kAssocExts[i].label) + L".");
+                        else
+                            assoc_changed = true;
+                    }
+                } else {
+                    std::wstring hklm;
+                    const bool hklm_ours =
+                        hklm_classes_progid(ext.c_str(), hklm) &&
+                        lower_ws(hklm) == lower_ws(kProgId);
+                    if (hklm_ours) {
+                        if (current != L"") {
+                            if (!reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, L""))
+                                append_msg(error, L"Could not restore the previous handler for ." +
+                                                      std::wstring(kAssocExts[i].label) + L".");
+                            else
+                                assoc_changed = true;
+                        }
+                    } else if (delete_classes_default(HKEY_CURRENT_USER, ext_key.c_str())) {
+                        assoc_changed = true;
+                    }
+                }
             }
+            if (reg_delete_value_tracked(HKEY_CURRENT_USER, fa_key.c_str(), ext.c_str()))
+                assoc_changed = true;
         }
     }
     if (!backup.flush())
         append_msg(error, L"Could not save the association backup.");
-    if (!requests.empty()) {
+    if (!claims.empty()) {
         std::vector<bool> results;
-        const bool batch_changed =
-            assoc_hash::apply_defaults_batch(requests, results, /*notify=*/false);
-        assoc_changed = assoc_changed || batch_changed;
-        for (size_t i = 0; i < requests.size() && i < results.size(); ++i) {
-            const RequestTag& tag = tags[i];
-            const lc::assoc::AssocExt& spec = kAssocExts[tag.ext_index];
-            if (tag.kind == RequestKind::Enable && !results[i]) {
-                append_msg(note, L"Could not set LightCompressor as the default app for ." +
-                                     std::wstring(spec.label) +
-                                     L" (Windows kept the previous default); pick it in "
-                                     L"Settings > Default apps.");
-            } else if (tag.kind == RequestKind::Enable && results[i] &&
-                       (std::wcscmp(spec.ext, L".tar") == 0 ||
-                        std::wcscmp(spec.ext, L".gz") == 0 ||
-                        std::wcscmp(spec.ext, L".tgz") == 0 ||
-                        std::wcscmp(spec.ext, L".tar.gz") == 0)) {
-                // Verified live: hashes validate (cssxn verifier), yet
-                // Explorer still shows the app picker for the tar/gz family
-                // on this Windows build (native ArchiveFolder handler). Only
-                // the Settings UI choice sticks there.
-                append_msg(note, L"Windows protects the .tar/.gz default: if double-click "
-                                 L"shows the app picker, choose LightCompressor once in "
-                                 L"Settings > Default apps for .tar, .gz, .tgz, .tar.gz.");
-            } else if (tag.kind == RequestKind::Restore && !results[i]) {
-                append_msg(note, L"Could not restore the previous default app for ." +
-                                     std::wstring(spec.label) +
-                                     L"; pick it in Settings > Default apps.");
-            }
+        const bool changed_any =
+            lc::assocreg::apply_claims(claims, results, /*notify=*/false);
+        assoc_changed = assoc_changed || changed_any;
+        for (size_t i = 0; i < claims.size() && i < results.size(); ++i) {
+            if (tags[i].kind != ClaimKind::Enable)
+                continue;
+            const lc::assoc::AssocExt& spec = kAssocExts[tags[i].ext_index];
+            if (!results[i])
+                append_msg(error, L"Could not associate ." + std::wstring(spec.label) +
+                                      L" with LightCompressor.");
         }
     }
-    // Single association refresh after the whole batch, only when something
-    // changed (apply itself is idempotent).
+    // Windows protects the user's effective default with UserChoice. Our
+    // registration never writes those keys; when another app remains the
+    // effective default, tell the user (and open Default apps when asked).
+    bool needs_confirmation = false;
+    for (size_t i = 0; i < kAssocCount; ++i) {
+        if (!(i < state.assoc_on.size() && state.assoc_on[i]))
+            continue;
+        std::wstring effective;
+        if (!effective_progid(kAssocExts[i].ext, effective) ||
+            lower_ws(effective) != lower_ws(kProgId)) {
+            needs_confirmation = true;
+            break;
+        }
+    }
+    if (needs_confirmation) {
+        append_msg(note,
+                   L"LightCompressor is registered, but Windows keeps another app as the "
+                   L"default for some formats. Confirm LightCompressor in Settings > "
+                   L"Default apps.");
+        if (interactive && assoc_changed && !launch_default_apps_settings())
+            append_msg(note, L"Could not open Windows Default apps settings.");
+    }
+    // One non-blocking refresh, only when something actually changed.
     if (assoc_changed)
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+        lc::assocreg::notify_changed();
 
     // --- Shortcuts (per-user) --------------------------------------------
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -585,6 +705,7 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
     if (state.shell_integrate) {
         if (shell_available_in(dir)) {
             if (!shell_package_registered_current()) {
+                stop_shell_surrogate();
                 const std::wstring msix = join_ws(dir, L"LightCompressor.identity.msix");
                 const std::wstring cer = join_ws(dir, L"lc-sign.cer");
                 std::wstring script =
@@ -613,6 +734,7 @@ bool apply_state(const OptionsState& state, const std::wstring& exe_path, std::w
                              L"registered; the rest of the options were applied.");
         }
     } else if (shell_package_registered()) {
+        stop_shell_surrogate();
         const std::wstring script = L"$p = Get-AppxPackage -Name '" + std::wstring(kPackageName) +
                                     L"' -ErrorAction SilentlyContinue; "
                                     L"if ($p) { Remove-AppxPackage -Package $p.PackageFullName "
@@ -655,7 +777,7 @@ bool apply_pending_associations()
     st.shell_cascade = true;
     st.shell_icons = shell_setting(L"Icons");
     std::wstring error, note;
-    apply_state(st, module_path(), error, note);
+    apply_state(st, module_path(), error, note, /*interactive=*/true);
     return true;
 }
 

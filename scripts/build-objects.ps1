@@ -136,7 +136,7 @@ $cxxflags = @("-std=c++17", "-O2", "-Wall", "-Wextra", "-DUNICODE", "-D_UNICODE"
 $appDir = Join-Path $objDir "app"
 New-Item -ItemType Directory -Force $appDir | Out-Null
 $appSrcs = @("src\main.cpp", "src\cli_main.cpp", "src\formats\formats.cpp", "src\formats\rar_reader.cpp",
-             "src\platform\shell_settings.cpp", "src\platform\assoc_hash.cpp",
+             "src\platform\shell_settings.cpp", "src\platform\assoc_registry.cpp",
              "src\ui\theme.cpp", "src\ui\text.cpp", "src\ui\gfx.cpp",
              "src\ui\main_window.cpp", "src\ui\options_window.cpp",
              "src\tests\test_main.cpp")

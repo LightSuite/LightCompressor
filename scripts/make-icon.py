@@ -19,6 +19,13 @@ S = 1024 * K
 
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 
+# Unplated app-list icon target sizes (Windows taskbar/Start/context menus).
+# Without these the shell falls back to the plated Square44x44Logo and paints
+# the VisualElements BackgroundColor plate behind the icon on the taskbar;
+# BackgroundColor="transparent" maps to the system accent color, which shows
+# as a colored square around the rounded tile.
+UNPLATED_SIZES = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
+
 
 def sc(v):
     return int(round(v * K))
@@ -69,13 +76,15 @@ def render_master(small: bool):
     size = S
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
 
-    # ---- Drop shadow ---------------------------------------------------------
-    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    sd.rounded_rectangle([sc(54), sc(72), sc(970), sc(994)], radius=sc(232),
-                         fill=(0, 30, 70, 105))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(sc(22)))
-    canvas = Image.alpha_composite(canvas, shadow)
+    # ---- Drop shadow (large frames only; small icon frames stay clean so
+    # the taskbar highlight never shows a square shadow halo) ---------------
+    if not small:
+        shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow)
+        sd.rounded_rectangle([sc(54), sc(66), sc(964), sc(986)], radius=sc(232),
+                             fill=(0, 30, 70, 95))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(sc(5)))
+        canvas = Image.alpha_composite(canvas, shadow)
 
     # ---- Tile (rounded square, ~23% corner radius) ---------------------------
     inset = 44
@@ -155,7 +164,12 @@ def render_master(small: bool):
 
 
 def downsample(master, size):
-    return master.resize((size, size), Image.LANCZOS)
+    # Small frames use BOX: LANCZOS ringing from the tile edge reaches the
+    # canvas border and leaves a faint square halo (visible as an outline on
+    # the taskbar). BOX averages only covered source pixels, keeping the
+    # transparent border exactly alpha 0.
+    method = Image.Resampling.BOX if size <= 64 else Image.Resampling.LANCZOS
+    return master.resize((size, size), method)
 
 
 def bmp_frame_bytes(img):
@@ -230,13 +244,39 @@ def make_preview(masters, frames, path):
     sheet.convert("RGB").save(path)
 
 
+def render_frame(normal_master, small_master, size):
+    master = small_master if size <= 32 else normal_master
+    return downsample(master, size)
+
+
+def make_shell_assets(normal_master, small_master):
+    assets = ROOT / "resources" / "shellext" / "Assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    # Base tile assets (Start tile / file-association logos).
+    for name, size in [("Square44x44Logo.png", (44, 44)),
+                       ("Square150x150Logo.png", (150, 150)),
+                       ("Wide310x150Logo.png", (310, 150)),
+                       ("StoreLogo.png", (50, 50))]:
+        canvas = Image.new("RGBA", size, (0, 0, 0, 0))
+        thumb_size = min(size[0], size[1])
+        thumb = downsample(normal_master, thumb_size)
+        canvas.alpha_composite(thumb, ((size[0] - thumb.width) // 2,
+                                       (size[1] - thumb.height) // 2))
+        canvas.save(assets / name)
+    # Unplated taskbar/app-list target sizes (transparent background, rounded
+    # tile edge kept intact) for both theme variants Windows requests.
+    for n in UNPLATED_SIZES:
+        img = render_frame(normal_master, small_master, n)
+        for suffix in ("_altform-unplated", "_altform-lightunplated"):
+            img.save(assets / f"Square44x44Logo.targetsize-{n}{suffix}.png")
+
+
 def main():
     normal_master = render_master(small=False)
     small_master = render_master(small=True)
     frames = {}
     for size in ICO_SIZES:
-        master = small_master if size <= 32 else normal_master
-        frames[size] = downsample(master, size)
+        frames[size] = render_frame(normal_master, small_master, size)
 
     write_ico(ROOT / "resources" / "lightcompressor.ico", frames)
 
@@ -249,19 +289,8 @@ def main():
         frames[256].save(build_dir / "icon-preview.png")
         make_preview(normal_master, frames, build_dir / "icon-preview-sheet.png")
 
-    # Sparse package tile assets.
-    assets = resources / "shellext" / "Assets"
-    assets.mkdir(parents=True, exist_ok=True)
-    for name, size in [("Square44x44Logo.png", (44, 44)),
-                       ("Square150x150Logo.png", (150, 150)),
-                       ("Wide310x150Logo.png", (310, 150)),
-                       ("StoreLogo.png", (50, 50))]:
-        canvas = Image.new("RGBA", size, (0, 0, 0, 0))
-        thumb_size = min(size[0], size[1])
-        thumb = downsample(normal_master, thumb_size)
-        canvas.alpha_composite(thumb, ((size[0] - thumb.width) // 2,
-                                       (size[1] - thumb.height) // 2))
-        canvas.save(assets / name)
+    # Sparse package tile + unplated app-list assets.
+    make_shell_assets(normal_master, small_master)
     print("icon + assets regenerated")
 
 

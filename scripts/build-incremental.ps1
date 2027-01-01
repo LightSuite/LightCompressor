@@ -73,7 +73,7 @@ $appExe = Join-Path $Build 'LightCompressor.exe'
 $appObjs = @((App-Obj 'src_main.o')) + $coreObjs + $formatsObjs + @(
     (App-Obj 'src_ui_theme.o'), (App-Obj 'src_ui_text.o'), (App-Obj 'src_ui_gfx.o'),
     (App-Obj 'src_ui_main_window.o'), (App-Obj 'src_ui_options_window.o'),
-    (App-Obj 'src_platform_shell_settings.o'), (App-Obj 'src_platform_assoc_hash.o')) + $vendor
+    (App-Obj 'src_platform_shell_settings.o'), (App-Obj 'src_platform_assoc_registry.o')) + $vendor
 if (Newer-Any $appExe ($appObjs + @($res))) {
     Write-Host '  LINK build\LightCompressor.exe'
     Run-Gpp (@('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00',
@@ -96,7 +96,7 @@ if (Newer-Any $cliExe ($cliObjs + @($cliRes))) {
 # ---- 4. Tests + selftest + render ----
 $testExe = Join-Path $Build 'LightCompressor-tests.exe'
 if (-not $skipTests) {
-    $testObjs = @((App-Obj 'src_tests_test_main.o')) + $coreObjs + $formatsObjs + @((App-Obj 'src_platform_assoc_hash.o')) + $vendor
+    $testObjs = @((App-Obj 'src_tests_test_main.o')) + $coreObjs + $formatsObjs + @((App-Obj 'src_platform_assoc_registry.o')) + $vendor
     if (Newer-Any $testExe $testObjs) {
         Write-Host '  LINK build\LightCompressor-tests.exe'
         Run-Gpp (@('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00',
@@ -131,7 +131,7 @@ if (-not $skipTests) {
     $renderExe = Join-Path $Build 'LightCompressor-render.exe'
     $renderInputs = @($renderObj) + $coreObjs + $formatsObjs + @(
         (App-Obj 'src_ui_theme.o'), (App-Obj 'src_ui_text.o'), (App-Obj 'src_ui_gfx.o'),
-        (App-Obj 'src_platform_shell_settings.o'), (App-Obj 'src_platform_assoc_hash.o')) + $vendor
+        (App-Obj 'src_platform_shell_settings.o'), (App-Obj 'src_platform_assoc_registry.o')) + $vendor
     if (Newer-Any $renderExe $renderInputs) {
         Write-Host '  LINK build\LightCompressor-render.exe'
         Run-Gpp (@('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00',
@@ -171,10 +171,11 @@ if (Newer-Any $msix $msixInputs) {
 }
 
 # ---- 7. Self-contained setup ----
-$setupSrc = @('src\setup\setup.cpp','src\platform\assoc_hash.cpp','src\setup\ui\theme.cpp',
+$setupSrc = @('src\setup\setup.cpp','src\platform\assoc_registry.cpp','src\setup\ui\theme.cpp',
     'src\setup\ui\text.cpp','src\setup\ui\gfx.cpp','src\setup\ui\widgets.cpp')
 $setupRes = Join-Path $Build 'setup.res'
-$setupInputs = @('src\setup\setup.rc','src\setup\setup.manifest','src\app_version.h',$appExe,$shellDll,$msix)
+$setupInputs = @('src\setup\setup.rc','src\setup\setup.manifest','src\app_version.h',$appExe,$shellDll,$msix) +
+    @(Get-ChildItem 'resources\shellext\Assets' -File | ForEach-Object { $_.FullName })
 if (Newer-Any $setupRes $setupInputs) {
     Write-Host '  RC setup.rc'
     Push-Location (Join-Path $Root 'src\setup')

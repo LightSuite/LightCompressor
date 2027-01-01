@@ -3,7 +3,7 @@
      MSIX identity binding matching the sparse identity package
      (resources/shellext/AppxManifest.xml). -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="0.2.5.0" name="LightCompressor" type="win32"/>
+  <assemblyIdentity version="0.2.6.0" name="LightCompressor" type="win32"/>
   <!-- Common Controls v6 is required by the native IProgressDialog
        (CLSID_ProgressDialog) used for extraction progress. -->
   <dependency>

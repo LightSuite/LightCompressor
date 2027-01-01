@@ -25,7 +25,7 @@
   <Identity
     Name="LightCompressor.ShellExtension"
     Publisher="CN=Daniel Khadour"
-    Version="0.2.5.0"
+    Version="0.2.6.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
@@ -55,7 +55,7 @@
       <uap:VisualElements
         DisplayName="LightCompressor"
         Description="Explorer context menu for LightCompressor"
-        BackgroundColor="transparent"
+        BackgroundColor="#2B88D8"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
@@ -95,61 +95,10 @@
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
             <desktop5:ItemType Type="*">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+              <desktop5:Verb Id="LightSuiteLightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
             </desktop5:ItemType>
             <desktop5:ItemType Type="Directory">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".lcp">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".zip">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".7z">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".rar">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".tar">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".gz">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".bz2">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".xz">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".zst">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".lz4">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".cab">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".iso">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".zipx">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".tgz">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".br">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".lzma">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
-            </desktop5:ItemType>
-            <desktop5:ItemType Type=".001">
-              <desktop5:Verb Id="LightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
+              <desktop5:Verb Id="LightSuiteLightCompressor" Clsid="969644e8-1059-40cd-ab05-3afe777d855d" />
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>

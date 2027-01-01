@@ -42,8 +42,8 @@ This repo has a file-list with columns, so the workspace `windows_tools/AGENTS.m
   headers here; GUI/CLI call core, never the reverse.
 - `src/formats/`: `formats.cpp` + `rar_reader.cpp`; format sniff/codecs (ZIP/TAR/CAB/7z/ISO/
   RAR read-only). Third-party code in `third_party/`.
-- `src/platform/`: `fileio.h`, `thread_pool.h`, `shell_settings.*`, `assoc_hash.*` +
-  `assoc_tables.inc`.
+- `src/platform/`: `fileio.h`, `thread_pool.h`, `shell_settings.*`, `assoc_registry.*`
+  (supported per-user association claims; never writes protected UserChoice hashes).
 - `src/ui/`: `main_window.cpp`, `options_window.cpp`, `gfx`/`text`/`theme` owner-drawn UI.
 - `src/shell/lcshellext.cpp`: `IExplorerCommand` launcher only, CLSID fixed
   `{969644E8-1059-40CD-AB05-3AFE777D855D}`.
@@ -99,8 +99,11 @@ This repo has a file-list with columns, so the workspace `windows_tools/AGENTS.m
 - Formats are always in-process (never shell out to `7z`/external archivers); RAR read-only,
   never written. Every extraction validates `safe_relative` (no absolute/UNC/drive/`:`/`..`)
   before writing and deletes partial output on error; progress callback `false` aborts.
-- Associations only through `assoc_hash::set_default/clear_default` (HKCU, no UAC; reject
-  unknown schemes); keep `kAssocExts` synchronized between `src\setup\setup.cpp` and
+- Associations only through `assoc_registry::apply_claims` (HKCU, no UAC; reject unsafe
+  extensions/ProgIDs): register HKCU Classes default + `OpenWithProgids` + capabilities
+  mirror, never write hash-protected `UserChoice`/`UserChoiceLatest` keys (only delete stale
+  keys pointing at our ProgID on uncheck/uninstall); Windows confirmation goes through the
+  Default apps UI. Keep `kAssocExts` synchronized between `src\setup\setup.cpp` and
   `src\platform\shell_settings.cpp`, listing only formats core really opens. Never legacy
   `HKCR` menus; shell integration only via sparse MSIX + `IExplorerCommand`.
 - Version: `src\app_version.h` plus version asserts hardcoded in `src\tests\test_main.cpp`

@@ -548,7 +548,8 @@ void OptionsWindow::apply_changes()
         // Windowless harness/test seam: no message loop to post completion to.
         worker_error_.clear();
         worker_note_.clear();
-        worker_ok_ = lc::shellcfg::apply_state(state_, exe, worker_error_, worker_note_);
+        worker_ok_ =
+            lc::shellcfg::apply_state(state_, exe, worker_error_, worker_note_, true);
         finish_apply(generation);
         return;
     }
@@ -563,7 +564,7 @@ void OptionsWindow::apply_changes()
     apply_thread_ = std::thread([this, snapshot, exe_path, hwnd, generation]() {
         std::wstring error;
         std::wstring note;
-        const bool ok = lc::shellcfg::apply_state(snapshot, exe_path, error, note);
+        const bool ok = lc::shellcfg::apply_state(snapshot, exe_path, error, note, true);
         if (generation != apply_generation_)
             return; // stale completion from a superseded apply
         worker_ok_ = ok;

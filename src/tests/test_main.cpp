@@ -10,7 +10,7 @@
 #include "../app_identity.h"
 #include "../app_version.h"
 #include "../assoc_support.h"
-#include "assoc_hash.h"
+#include "assoc_registry.h"
 #include "ui_scale.h"
 #include "window_placement.h"
 
@@ -31,9 +31,9 @@ int main()
 {
     CHECK(LIGHTCOMPRESSOR_VERSION_MAJOR == 0);
     CHECK(LIGHTCOMPRESSOR_VERSION_MINOR == 2);
-    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 5);
-    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.5") == 0);
-    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.5") == 0);
+    CHECK(LIGHTCOMPRESSOR_VERSION_PATCH == 6);
+    CHECK(std::wcscmp(LIGHTCOMPRESSOR_VERSION_WIDE, L"0.2.6") == 0);
+    CHECK(std::strcmp(LIGHTCOMPRESSOR_VERSION_ANSI, "0.2.6") == 0);
 
     // DEV identity (src/app_identity.h): off by default, DEV variants on,
     // prod variants again when switched back off.
@@ -198,34 +198,39 @@ int main()
         }
     }
 
-    // UserChoice hash engines: vectors from the reference managed engine
-    // (PS-SFTA), same vectors LightMusic tests against. Pure math, no
-    // registry access (set_default/clear_default are never called here).
-    using assoc_hash::compute_legacy_hash;
-    using assoc_hash::compute_userchoice_latest_hash;
-    CHECK(compute_userchoice_latest_hash(L"abc") == std::string("zlBh77ahVSk="));
+    // Supported association registration: pure validation helpers only (no
+    // hash-forging engines, no registry access in tests).
+    {
+        using namespace lc::assocreg;
+        CHECK(valid_progid(L"LightCompressor.Archive"));
+        CHECK(!valid_progid(nullptr));
+        CHECK(!valid_progid(L""));
+        CHECK(!valid_progid(L"bad\\progid"));
+        CHECK(!valid_progid(L"bad/progid"));
+        CHECK(!valid_progid(L"bad:progid"));
+        CHECK(progid_equal(L"LightCompressor.Archive", L"lightcompressor.archive"));
+        CHECK(!progid_equal(L"LightCompressor.Archive", L"WinRAR.ZIP"));
+        CHECK(is_own_choice(L"lightcompressor.archive", L"LightCompressor.Archive"));
+        CHECK(!is_own_choice(L"WinRAR.ZIP", L"LightCompressor.Archive"));
+        CHECK(!is_own_choice(L"", L"LightCompressor.Archive"));
+        CHECK(!is_own_choice(L"LightCompressor.Archive", L""));
 
-    const std::wstring sample =
-        L".mp3s-1-5-21-3189877592-2274200890-1404665189-1001LightMusic.mp3"
-        L"01db520e5e240400d9087240-1a6f-40cc-9ea2-3349035204d6"
-        L"{3822B7CA-C2F4-4889-B8CC-4CE39A8FB81C}"
-        L"12345678-1234-1234-1234-123456789abc";
-    CHECK(compute_userchoice_latest_hash(sample) == std::string("VBnnqRaopGQ="));
-
-    std::wstring upper = sample;
-    for (wchar_t& c : upper) {
-        if (c >= L'a' && c <= L'z')
-            c = static_cast<wchar_t>(c - L'a' + L'A');
+        CHECK(valid_extension(L".zip"));
+        CHECK(valid_extension(L".tar.gz"));
+        CHECK(valid_extension(L".001"));
+        CHECK(!valid_extension(nullptr));
+        CHECK(!valid_extension(L""));
+        CHECK(!valid_extension(L"zip"));
+        CHECK(!valid_extension(L"."));
+        CHECK(!valid_extension(L".."));
+        CHECK(!valid_extension(L".a\\b"));
+        CHECK(!valid_extension(L".a/b"));
+        CHECK(!valid_extension(L".a:b"));
+        CHECK(!valid_extension(L".a..b"));
+        CHECK(!valid_extension(L".a."));
+        for (const lc::assoc::AssocExt& a : lc::assoc::kInstallAssocExts)
+            CHECK(valid_extension(a.ext));
     }
-    CHECK(compute_userchoice_latest_hash(upper) == std::string("VBnnqRaopGQ="));
-
-    const std::wstring legacy =
-        L".mp3s-1-5-21-3189877592-2274200890-1404665189-1001lightmusic.mp3"
-        L"01db520e5e24040user choice set via windows user experience "
-        L"{d18b6dd5-6124-4341-9318-804003bafa0b}";
-    CHECK(compute_legacy_hash(legacy) == std::string("U6Es7iiWOJU="));
-    CHECK(compute_legacy_hash(L"").empty());
-    CHECK(compute_legacy_hash(L"ab").empty());
 
     // Association/support list audit (docs/formats-support.md): every offered
     // extension is truly openable; unsupported legacy formats are absent from
@@ -292,27 +297,30 @@ int main()
             CHECK(!has("<uap:FileType>" + narrow(ext) + "</uap:FileType>"));
             CHECK(!has("Type=\"" + narrow(ext) + "\""));
         }
-        // Context menu: all single-dot supported formats + .001, including
-        // .tgz/.br/.lzma that were previously missing.
-        const wchar_t* const menu_types[] = {
-            L".lcp", L".zip", L".zipx", L".7z", L".rar", L".tar", L".gz",
-            L".tgz", L".bz2", L".xz", L".zst", L".lz4", L".br", L".lzma",
-            L".cab", L".iso", L".001"};
-        for (const wchar_t* ext : menu_types)
-            CHECK(has("Type=\"" + narrow(ext) + "\""));
+        // Context menu: one generic (*/Directory) command with a shared
+        // LightSuite Verb Id prefix so Windows groups Light apps together in
+        // alphabetical order; per-command GetState hides unsupported types.
+        CHECK(has("<desktop5:ItemType Type=\"*\">"));
+        CHECK(has("<desktop5:ItemType Type=\"Directory\">"));
+        CHECK(has("desktop5:Verb Id=\"LightSuiteLightCompressor\""));
+        CHECK(!has("<desktop5:Verb Id=\"LightCompressor\""));
+        CHECK(!has("<desktop5:ItemType Type=\".zip\">"));
     }
 
-    // Batched default-association apply: empty request list is a no-op and
-    // clears stale results; disable requests for a non-owned extension do not
-    // report a change.
+    // Supported association claims: empty request list is a no-op and clears
+    // stale results; unsafe extensions/ProgIDs are rejected without touching
+    // the registry.
     {
-        std::vector<assoc_hash::DefaultRequest> reqs;
+        std::vector<lc::assocreg::ClaimRequest> reqs;
         std::vector<bool> out{true};
-        CHECK(!assoc_hash::apply_defaults_batch(reqs, out, false));
+        CHECK(!lc::assocreg::apply_claims(reqs, out, false));
         CHECK(out.empty());
-        reqs.push_back(assoc_hash::DefaultRequest{L".lc-no-such-ext",
-                                                  L"LightCompressor.Nonexistent", false});
-        CHECK(!assoc_hash::apply_defaults_batch(reqs, out, false));
+        reqs.push_back(lc::assocreg::ClaimRequest{L"..\\evil", L"LightCompressor.Archive", true});
+        CHECK(!lc::assocreg::apply_claims(reqs, out, false));
+        CHECK(out.size() == 1 && !out[0]);
+        reqs.clear();
+        reqs.push_back(lc::assocreg::ClaimRequest{L".lc-no-such-ext", L"", true});
+        CHECK(!lc::assocreg::apply_claims(reqs, out, false));
         CHECK(out.size() == 1 && !out[0]);
     }
 
@@ -373,3 +381,4 @@ int main()
     std::printf("TEST_OK %d checks\n", checks);
     return 0;
 }
+

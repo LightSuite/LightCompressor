@@ -78,7 +78,7 @@ Most archive tools either wrap a separate archiver, install a web runtime, or ma
 
 **Desktop integration**
 
-- **Explorer shell verbs:** add shell context verbs and default-app associations through **Options**, with no UAC.
+- **Explorer shell verbs:** add shell context verbs and file-association claims through **Options**, with no UAC (Windows asks you to confirm defaults in Default apps when it protects another handler).
 - **Command-line tool:** `LightCompressor-cli.exe` shares the same engine and supports `compress`, `extract`, `extract-one`, `list`, `test`, `bench`, `batch`, `c2lcp`, `c2zip`, `--version` and `--help`. Exit codes are `0` for success, `1` for failure and `2` for usage.
 - **Native Windows 11 look:** Mica-tinted title strip with Windows 11 caption buttons, a Fluent command bar, card layout, editable breadcrumb address bar and overflow menu, following the system light, dark and accent theme live with adaptive DPI.
 - **Portable and private:** settings live in `%APPDATA%\LightCompressor`, core features need no admin rights, and there is no telemetry.
@@ -124,7 +124,7 @@ Core features need no admin rights, and you can use the portable build without i
 | Extract everything | Open the archive in **Browse** and extract all entries |
 | Extract a few files | Select entries in **Browse** and extract the selection |
 | Copy files out of an archive | Drag the selected entries from **Browse** to Explorer |
-| Toggle shell verbs or associations | Open **Options** and apply your changes; no UAC prompt |
+| Toggle shell verbs or associations | Open **Options** and apply your changes; no UAC prompt (confirm defaults in Windows Default apps if asked) |
 | Check the command-line options | Run `LightCompressor-cli.exe --help` |
 | Test or list an archive from a script | Use the `test` or `list` verb with `LightCompressor-cli.exe`; run `--help` for its arguments |
 | Print the version | Run `LightCompressor-cli.exe --version` |

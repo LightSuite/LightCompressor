@@ -39,7 +39,7 @@
 #include <vector>
 
 #include "app_version.h"
-#include "assoc_hash.h"
+#include "assoc_registry.h"
 #include "assoc_support.h"
 // "ui/..." (not bare names): the app build's -Isrc\ui would otherwise shadow
 // these self-contained copies (same header names, older Canvas API).
@@ -114,7 +114,9 @@ Options g_opt;
 bool g_elevated = false;
 
 bool reg_get_string(HKEY root, const wchar_t* subkey, const wchar_t* name, std::wstring& out);
+bool reg_get_dword(HKEY root, const wchar_t* subkey, const wchar_t* name, DWORD& out);
 std::wstring lower_ws(const std::wstring& s);
+bool current_user_choice(const wchar_t* ext, std::wstring& out);
 
 InstallChoices default_choices()
 {
@@ -146,20 +148,44 @@ void set_all_assoc(InstallChoices& c, bool on)
         c.assocs[i] = on;
 }
 
-// Update: preserve the association selection of the existing install (written
-// as PendingAssocs by the previous setup) instead of re-claiming formats the
-// user turned off. Fresh installs keep the default (all ON).
+// Update: preserve the association selection of the existing install instead
+// of re-claiming formats the user turned off. Reads the running user's real
+// claims (HKCU Classes default or effective per-user choice pointing at our
+// ProgID), which the runtime Options dialog keeps current; a fresh install
+// (no PendingAssocs marker) keeps the default (all ON).
 void preserve_existing_associations(InstallChoices& c)
 {
     std::wstring pending;
     if (!reg_get_string(HKEY_LOCAL_MACHINE, kShellSettingsKey, L"PendingAssocs", pending))
         return;
-    std::fill(c.assocs.begin(), c.assocs.end(), false);
-    const std::wstring needle = L"," + lower_ws(pending) + L",";
+    DWORD first_done = 0;
+    const bool applied_before =
+        reg_get_dword(HKEY_CURRENT_USER, kShellSettingsKey, L"FirstLaunchDone", first_done) &&
+        first_done != 0;
+    if (!applied_before) {
+        // The installed app never ran its first-launch pass: keep the pending
+        // list it was installed with.
+        std::fill(c.assocs.begin(), c.assocs.end(), false);
+        const std::wstring needle = L"," + lower_ws(pending) + L",";
+        for (size_t i = 0; i < kAssocCount; ++i) {
+            const std::wstring ext = lower_ws(kAssocExts[i].ext);
+            if (needle.find(L"," + ext + L",") != std::wstring::npos)
+                c.assocs[i] = true;
+        }
+        return;
+    }
     for (size_t i = 0; i < kAssocCount; ++i) {
-        const std::wstring ext = lower_ws(kAssocExts[i].ext);
-        if (needle.find(L"," + ext + L",") != std::wstring::npos)
-            c.assocs[i] = true;
+        const wchar_t* ext = kAssocExts[i].ext;
+        std::wstring cls;
+        bool on = reg_get_string(HKEY_CURRENT_USER,
+                                 (L"Software\\Classes\\" + std::wstring(ext)).c_str(), nullptr,
+                                 cls) &&
+                  lower_ws(cls) == lower_ws(kProgId);
+        if (!on) {
+            std::wstring choice;
+            on = current_user_choice(ext, choice) && lower_ws(choice) == lower_ws(kProgId);
+        }
+        c.assocs[i] = on;
     }
 }
 
@@ -264,6 +290,12 @@ std::wstring backup_ini_path()
     return join_ws(join_ws(pd, kAppName), L"assoc-backup.ini");
 }
 
+std::wstring runtime_backup_ini_path()
+{
+    const std::wstring ad = known_folder(CSIDL_APPDATA);
+    return join_ws(join_ws(ad, kAppName), L"assoc-backup.ini");
+}
+
 std::wstring shell_log_path()
 {
     const std::wstring pd = known_folder(CSIDL_COMMON_APPDATA);
@@ -348,6 +380,23 @@ void close_running_app()
     Sleep(150);
 }
 
+void stop_shell_surrogate()
+{
+    // Only the COM surrogate hosting our shell DLL, never explorer.exe.
+    wchar_t cmd[] = L"taskkill.exe /F /FI \"MODULES eq lcshellext.dll\" /IM dllhost.exe";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &si, &pi))
+        return;
+    WaitForSingleObject(pi.hProcess, 8000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 // -------------------------------------------------------------- registry ---
 
 bool reg_set_string(HKEY root, const wchar_t* subkey, const wchar_t* name, const std::wstring& value)
@@ -381,6 +430,12 @@ bool reg_get_string(HKEY root, const wchar_t* subkey, const wchar_t* name, std::
         return false;
     out = buf;
     return true;
+}
+
+bool reg_get_dword(HKEY root, const wchar_t* subkey, const wchar_t* name, DWORD& out)
+{
+    DWORD size = sizeof(out);
+    return RegGetValueW(root, subkey, name, RRF_RT_REG_DWORD, nullptr, &out, &size) == ERROR_SUCCESS;
 }
 
 void reg_delete_value(HKEY root, const wchar_t* subkey, const wchar_t* name)
@@ -586,16 +641,54 @@ void register_associations(const std::wstring& dir, const InstallChoices& c)
 
     backup_previous_progids(c);
 
+    const std::wstring ini = backup_ini_path();
+    const std::wstring runtime_ini = runtime_backup_ini_path();
+    const std::wstring fa_key = std::wstring(kCapabilitiesKey) + L"\\FileAssociations";
     bool any = false;
+    bool changed = false;
+    std::vector<lc::assocreg::ClaimRequest> release;
     for (size_t i = 0; i < kAssocCount; ++i) {
-        if (!c.assocs[i])
+        const std::wstring ext = kAssocExts[i].ext;
+        const std::wstring ext_key = L"Software\\Classes\\" + ext;
+        if (c.assocs[i]) {
+            any = true;
+            reg_set_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, kProgId);
+            reg_set_string(HKEY_LOCAL_MACHINE, fa_key.c_str(), ext.c_str(), kProgId);
             continue;
-        any = true;
-        reg_set_string(HKEY_LOCAL_MACHINE,
-                       (L"Software\\Classes\\" + std::wstring(kAssocExts[i].ext)).c_str(), nullptr, kProgId);
-        reg_set_string(HKEY_LOCAL_MACHINE,
-                       (std::wstring(kCapabilitiesKey) + L"\\FileAssociations").c_str(),
-                       kAssocExts[i].ext, kProgId);
+        }
+        // Release a claim left by a previous install/update for an unchecked
+        // format, both machine-wide and for the running user, plus stale
+        // protected choices that still point at our ProgID.
+        std::wstring current;
+        if (reg_get_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, current) &&
+            lower_ws(current) == lower_ws(kProgId)) {
+            bool present = false;
+            const std::wstring previous = read_backup_value(ini, ext.c_str() + 1, present);
+            if (present && !previous.empty())
+                reg_set_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, previous);
+            else
+                reg_delete_value(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr);
+            changed = true;
+        }
+        reg_delete_value(HKEY_LOCAL_MACHINE, fa_key.c_str(), ext.c_str());
+        release.push_back(lc::assocreg::ClaimRequest{ext, kProgId, false});
+        std::wstring user_current;
+        const bool had_user =
+            reg_get_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, user_current);
+        if (had_user && (user_current.empty() || lower_ws(user_current) == lower_ws(kProgId))) {
+            bool present = false;
+            const std::wstring previous = read_backup_value(runtime_ini, ext.c_str() + 1, present);
+            if (present && !previous.empty())
+                reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, previous);
+            else
+                reg_delete_value(HKEY_CURRENT_USER, ext_key.c_str(), nullptr);
+            changed = true;
+        }
+    }
+    if (!release.empty()) {
+        std::vector<bool> results;
+        if (lc::assocreg::apply_claims(release, results, /*notify=*/false))
+            changed = true;
     }
     if (any) {
         reg_set_string(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationName", kAppName);
@@ -604,11 +697,11 @@ void register_associations(const std::wstring& dir, const InstallChoices& c)
         reg_set_string(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationIcon", exe + L",0");
         reg_set_string(HKEY_LOCAL_MACHINE, kRegisteredAppsKey, kAppName,
                        L"Software\\LightCompressor\\Capabilities");
-        // The effective default (hash-protected UserChoice/UserChoiceLatest)
-        // is intentionally NOT written here: associations as default are
-        // applied on the FIRST LAUNCH of the installed app, running as the
-        // interactive user with the program open (shellcfg::
-        // apply_pending_associations). Setup only records the checked list.
+        // Windows protects per-user defaults behind hash-guarded UserChoice
+        // keys; setup never writes those. It records the checked list and the
+        // FIRST LAUNCH of the installed app registers per-user claims (Classes
+        // default + OpenWithProgids + capabilities) and opens Default apps if
+        // Windows keeps another handler as the user's default.
         std::wstring pending;
         for (size_t i = 0; i < kAssocCount; ++i) {
             if (!c.assocs[i])
@@ -621,30 +714,59 @@ void register_associations(const std::wstring& dir, const InstallChoices& c)
         // Re-arm the first-launch apply for this installation (HKCU of the
         // interactive user; setup is elevated in the same session).
         reg_delete_value(HKEY_CURRENT_USER, kShellSettingsKey, L"FirstLaunchDone");
+    } else {
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, fa_key.c_str());
+        reg_delete_value(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationName");
+        reg_delete_value(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationDescription");
+        reg_delete_value(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationIcon");
+        reg_delete_value(HKEY_LOCAL_MACHINE, kRegisteredAppsKey, kAppName);
+        reg_delete_value(HKEY_LOCAL_MACHINE, kShellSettingsKey, L"PendingAssocs");
+        reg_delete_value(HKEY_CURRENT_USER, kShellSettingsKey, L"FirstLaunchDone");
     }
+    if (changed)
+        lc::assocreg::notify_changed();
+}
+
+// Removes the running user's runtime registration (HKCU): our ProgID shadow,
+// per-extension claims/OpenWith values, stale protected choices that point at
+// our ProgID, capabilities and RegisteredApplications mirror. Previous owners
+// saved by the runtime Options backup are restored when still relevant.
+void cleanup_runtime_associations(std::vector<lc::assocreg::ClaimRequest>& claims)
+{
+    const std::wstring ini = runtime_backup_ini_path();
+    for (size_t i = 0; i < kAssocCount; ++i) {
+        const std::wstring ext = kAssocExts[i].ext;
+        claims.push_back(lc::assocreg::ClaimRequest{ext, kProgId, false});
+        const std::wstring ext_key = L"Software\\Classes\\" + ext;
+        std::wstring current;
+        const bool had = reg_get_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, current);
+        // An empty default is our shadow of the installer's HKLM claim; clean
+        // it together with our ProgID claim.
+        if (!had || !(current.empty() || lower_ws(current) == lower_ws(kProgId)))
+            continue; // user (or another app) changed it since; leave it alone
+        bool present = false;
+        const std::wstring previous = read_backup_value(ini, kAssocExts[i].ext + 1, present);
+        if (present && !previous.empty())
+            reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), nullptr, previous);
+        else
+            reg_delete_value(HKEY_CURRENT_USER, ext_key.c_str(), nullptr);
+    }
+    RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\") + kProgId).c_str());
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\LightCompressor\\Capabilities");
+    reg_delete_value(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", kAppName);
+    delete_file_if_exists(ini);
 }
 
 void restore_associations()
 {
     const std::wstring ini = backup_ini_path();
-    std::vector<assoc_hash::DefaultRequest> default_requests;
+    std::vector<lc::assocreg::ClaimRequest> cleanup;
     for (size_t i = 0; i < kAssocCount; ++i) {
         bool present = false;
         const std::wstring previous = read_backup_value(ini, kAssocExts[i].ext + 1, present);
         if (!present)
             continue;
         const std::wstring ext_key = L"Software\\Classes\\" + std::wstring(kAssocExts[i].ext);
-        // Restore the per-user default choice only when it is still ours:
-        // hand it back to the saved previous owner, or drop it entirely.
-        std::wstring choice;
-        if (current_user_choice(kAssocExts[i].ext, choice) &&
-            lower_ws(choice) == lower_ws(kProgId)) {
-            assoc_hash::DefaultRequest req;
-            req.ext = kAssocExts[i].ext;
-            req.progid = previous.empty() ? std::wstring(kProgId) : previous;
-            req.enable = !previous.empty();
-            default_requests.push_back(std::move(req));
-        }
         std::wstring current;
         const bool had = reg_get_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, current);
         if (!had || lower_ws(current) != lower_ws(kProgId))
@@ -654,16 +776,17 @@ void restore_associations()
         else
             reg_set_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), nullptr, previous);
     }
-    if (!default_requests.empty()) {
-        std::vector<bool> results;
-        assoc_hash::apply_defaults_batch(default_requests, results, /*notify=*/true);
-    }
+    cleanup_runtime_associations(cleanup);
+    std::vector<bool> results;
+    const bool changed = lc::assocreg::apply_claims(cleanup, results, /*notify=*/false);
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, (std::wstring(L"Software\\Classes\\") + kProgId).c_str());
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, (std::wstring(kCapabilitiesKey) + L"\\FileAssociations").c_str());
     reg_delete_value(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationName");
     reg_delete_value(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationDescription");
     reg_delete_value(HKEY_LOCAL_MACHINE, kCapabilitiesKey, L"ApplicationIcon");
     reg_delete_value(HKEY_LOCAL_MACHINE, kRegisteredAppsKey, kAppName);
+    if (changed)
+        lc::assocreg::notify_changed();
 }
 
 // --------------------------------------------------------- sparse package --
@@ -774,6 +897,7 @@ bool install_product(const std::wstring& dir, const InstallChoices& c, bool syst
     const std::wstring dll = join_ws(dir, L"lcshellext.dll");
     const std::wstring uninst = join_ws(dir, L"Uninstall.exe");
     close_running_app();
+    stop_shell_surrogate();
     std::wstring err;
     if (!write_resource(kPayloadExe, exe, err))
         return status = err, false;
@@ -798,6 +922,40 @@ bool install_product(const std::wstring& dir, const InstallChoices& c, bool syst
         write_resource(kPayloadLogo150, join_ws(assets, L"Square150x150Logo.png"), err, false);
         write_resource(kPayloadLogo44, join_ws(assets, L"Square44x44Logo.png"), err, false);
         write_resource(kPayloadLogoWide, join_ws(assets, L"Wide310x150Logo.png"), err, false);
+        // Unplated taskbar/app-list target sizes: without them the taskbar
+        // draws the VisualElements background plate behind the rounded tile.
+        static const struct { UINT id; const wchar_t* name; } kUnplated[] = {
+    {510, L"Square44x44Logo.targetsize-16_altform-unplated.png"},
+    {511, L"Square44x44Logo.targetsize-16_altform-lightunplated.png"},
+    {512, L"Square44x44Logo.targetsize-20_altform-unplated.png"},
+    {513, L"Square44x44Logo.targetsize-20_altform-lightunplated.png"},
+    {514, L"Square44x44Logo.targetsize-24_altform-unplated.png"},
+    {515, L"Square44x44Logo.targetsize-24_altform-lightunplated.png"},
+    {516, L"Square44x44Logo.targetsize-30_altform-unplated.png"},
+    {517, L"Square44x44Logo.targetsize-30_altform-lightunplated.png"},
+    {518, L"Square44x44Logo.targetsize-32_altform-unplated.png"},
+    {519, L"Square44x44Logo.targetsize-32_altform-lightunplated.png"},
+    {520, L"Square44x44Logo.targetsize-36_altform-unplated.png"},
+    {521, L"Square44x44Logo.targetsize-36_altform-lightunplated.png"},
+    {522, L"Square44x44Logo.targetsize-40_altform-unplated.png"},
+    {523, L"Square44x44Logo.targetsize-40_altform-lightunplated.png"},
+    {524, L"Square44x44Logo.targetsize-48_altform-unplated.png"},
+    {525, L"Square44x44Logo.targetsize-48_altform-lightunplated.png"},
+    {526, L"Square44x44Logo.targetsize-60_altform-unplated.png"},
+    {527, L"Square44x44Logo.targetsize-60_altform-lightunplated.png"},
+    {528, L"Square44x44Logo.targetsize-64_altform-unplated.png"},
+    {529, L"Square44x44Logo.targetsize-64_altform-lightunplated.png"},
+    {530, L"Square44x44Logo.targetsize-72_altform-unplated.png"},
+    {531, L"Square44x44Logo.targetsize-72_altform-lightunplated.png"},
+    {532, L"Square44x44Logo.targetsize-80_altform-unplated.png"},
+    {533, L"Square44x44Logo.targetsize-80_altform-lightunplated.png"},
+    {534, L"Square44x44Logo.targetsize-96_altform-unplated.png"},
+    {535, L"Square44x44Logo.targetsize-96_altform-lightunplated.png"},
+    {536, L"Square44x44Logo.targetsize-256_altform-unplated.png"},
+    {537, L"Square44x44Logo.targetsize-256_altform-lightunplated.png"},
+        };
+        for (const auto& a : kUnplated)
+            write_resource(a.id, join_ws(assets, a.name), err, false);
         write_resource(kPayloadIdentityMsix, join_ws(ext_dir, L"LightCompressor.identity.msix"), err, false);
         write_resource(kPayloadIdentityCer, join_ws(ext_dir, L"lc-sign.cer"), err, false);
     }
@@ -829,11 +987,7 @@ bool install_product(const std::wstring& dir, const InstallChoices& c, bool syst
         reg_set_dword(HKEY_LOCAL_MACHINE, kUninstallKey, L"NoRepair", 1);
         if (c.shell_integrate)
             register_shell(dir, c);
-        bool any_assoc = false;
-        for (bool b : c.assocs)
-            any_assoc = any_assoc || b;
-        if (any_assoc)
-            register_associations(dir, c);
+        register_associations(dir, c);
     }
     status = L"LightCompressor " LIGHTCOMPRESSOR_VERSION_WIDE L" installed to " + dir;
     return true;
@@ -842,6 +996,7 @@ bool install_product(const std::wstring& dir, const InstallChoices& c, bool syst
 bool uninstall_cleanup(const std::wstring& dir, bool remove_data, bool system, std::wstring& status)
 {
     close_running_app();
+    stop_shell_surrogate();
     bool ok = true;
     remove_shortcuts();
     if (system) {
@@ -1142,9 +1297,9 @@ void paint_setup(UiState& st)
 
     if (uninstall) {
         draw_wrapped(c, st.fonts.body,
-                     L"Remove LightCompressor from this computer? The installed files, shortcuts, file "
-                     L"associations (restored to their previous owners), shell integration and the "
-                     L"uninstall entry in Windows Settings will be removed.",
+                     L"Remove LightCompressor from this computer? The installed files, shortcuts, "
+                     L"file associations (previous owners restored when recorded), shell integration "
+                     L"and the uninstall entry in Windows Settings will be removed.",
                      RECT{left, y, right, y + st.s(70)}, st.theme.text2, st.s(20), 4);
         y += st.s(74);
         st.rc_remove_data = RECT{left, y, right, y + st.s(26)};
@@ -1270,8 +1425,8 @@ void paint_setup(UiState& st)
                      st.status_error ? st.theme.bad : st.theme.accent, st.s(17), 2);
     } else if (st.stage == UiState::Stage::Idle) {
         draw_wrapped(c, st.fonts.small,
-                     L"Associations you claim here are automatically restored to their "
-                     L"previous owners when you uninstall.",
+                     L"Checked formats are registered with Windows; confirm defaults in "
+                     L"Default apps when asked. Uninstall restores previous owners.",
                      st.rc_status, st.theme.text2, st.s(17), 2);
     }
     const bool idle = st.stage == UiState::Stage::Idle;
@@ -1643,6 +1798,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         const std::wstring dir = g_opt.dir_override.empty() ? default_install_dir() : g_opt.dir_override;
         InstallChoices choices = choices_from_options(g_opt);
+        if (file_exists(join_ws(dir, L"LightCompressor.exe")) && !g_opt.no_associations &&
+            !g_opt.has_assocs_override)
+            preserve_existing_associations(choices);
         choices.launch = false; // unattended never launches
         std::wstring status;
         const bool ok = install_product(dir, choices, !g_opt.no_system && g_elevated, status);

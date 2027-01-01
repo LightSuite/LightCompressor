@@ -80,6 +80,7 @@ try {
     Check (Test-Path (Join-Path $Tmp "Uninstall.exe")) "Uninstall.exe is installed"
     Check (Test-Path (Join-Path $Tmp "AppxManifest.xml")) "sparse package manifest is deployed"
     Check (Test-Path (Join-Path $Tmp "Assets\StoreLogo.png")) "sparse package assets are deployed"
+    Check (Test-Path (Join-Path $Tmp "Assets\Square44x44Logo.targetsize-24_altform-unplated.png")) "unplated taskbar icon asset is deployed"
     Check (Test-Path (Join-Path $Tmp "LightCompressor.identity.msix")) "sparse identity msix is deployed"
     Write-Output "SKIP HKLM Uninstall/CLSID/associations/sparse registration (sandbox test uses --no-system)"
     $hklmUnchanged = (Test-Path $HklmUninstallKey) -eq $hadHklmUninstall
