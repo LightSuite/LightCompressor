@@ -1,3 +1,4 @@
+- 2027-01-01 | Release v0.2.7 | Tagged v0.2.7 commit 0a517bf (captured Windows 11 menu cursor fix); `TEST_OK 234 checks`, `SELFTEST_OK 75 checks`, `BUILD_OK`; dist zip/setup sha256 `715da741…`, `1c635841…`; GitHub release v0.2.7 published | 0a517bf
 - 2027-01-01 | Taskbar accent-plate root cause + unplated icons | Root cause: sparse-package taskbar icons use package Square44x44Logo with VisualElements BackgroundColor plate; `transparent` maps to system accent (olive/green square behind rounded tile). Added `Square44x44Logo.targetsize-{16..256}_altform-{unplated,lightunplated}.png` generation in make-icon.py, set BackgroundColor to tile blue `#2B88D8` fallback, embedded/deployed 32 assets in setup (payloads 510-537), installer test check; TEST_OK 234, SELFTEST_OK 75, release v0.2.6 artifacts rebuilt (real taskbar visual pending parent install/reboot) | pending
 
 # Agent Memory — LightCompressor
