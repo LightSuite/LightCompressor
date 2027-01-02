@@ -2,6 +2,7 @@
 
 # Agent Memory — LightCompressor
 
+- 2027-01-01 | Win11 menu cursor fix | win11_menu_proc pins IDC_ARROW after SetCapture and at top of WM_MOUSEMOVE, plus HTCLIENT/arrow guards (captured input suppresses WM_SETCURSOR, inheriting stale wait/resize cursor); TEST_OK 234, SELFTEST_OK 75, BUILD_OK | pending
 - 2027-01-01 | Taskbar icon shadow fix | scripts/make-icon.py skips the drop shadow on small frames (<=32 px) and keeps the large-frame blur inside the canvas so the taskbar highlight no longer shows an olive square halo; icon/assets regenerated, rebuilt and reinstalled hash 984C0190.. (PID verified) | pending
 
 2026-12-31 | Document local production release workflow | README documents `scripts\release-local-run.ps1` for build, install, SHA-256 verification, and launch | pending

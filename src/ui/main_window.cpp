@@ -5486,6 +5486,11 @@ LRESULT CALLBACK win11_menu_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
     if (!st)
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     switch (msg) {
+    case WM_NCHITTEST:
+        return HTCLIENT;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        return TRUE;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT:
@@ -5512,6 +5517,8 @@ LRESULT CALLBACK win11_menu_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         return 0;
     }
     case WM_MOUSEMOVE: {
+        // Mouse capture suppresses WM_SETCURSOR; keep the popup arrow pinned.
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
         if (st->child_open)
             return 0;
         POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -5713,6 +5720,8 @@ UINT run_win11_menu(HWND owner, const Theme& theme, const UiFont& label_font,
     }
     SetCapture(hwnd);
     SetFocus(hwnd);
+    // Captured windows receive no WM_SETCURSOR: pin the arrow explicitly.
+    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     MSG msg{};
     while (!st.done && IsWindow(hwnd)) {
         const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
