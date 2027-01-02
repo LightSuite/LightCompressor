@@ -4,7 +4,7 @@
      sparse package + lcshellext.dll; the unpackaged exe keeps its own
      transparent rounded taskbar/window icon instead of the package tile. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="0.2.6.0" name="LightCompressor" type="win32"/>
+  <assemblyIdentity version="0.2.7.0" name="LightCompressor" type="win32"/>
   <!-- Common Controls v6 is required by the native IProgressDialog
        (CLSID_ProgressDialog) used for extraction progress. -->
   <dependency>

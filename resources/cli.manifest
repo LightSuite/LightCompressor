@@ -4,7 +4,7 @@
      start outside a registered package, which would break the portable
      console CLI (scripts and terminals invoke it directly). -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="0.2.6.0" name="LightCompressor.Cli" type="win32"/>
+  <assemblyIdentity version="0.2.7.0" name="LightCompressor.Cli" type="win32"/>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
